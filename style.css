@@ -324,3 +324,13 @@ body.noscroll{overflow:hidden}
 .sheet .hcard i{color:#b0b8c2;font-style:normal}
 .sheet .hb{display:inline-block;padding:0 6px;border-radius:6px;font-size:12px}
 .sheet .hb.ok{background:#e3f6ea;color:#1e6b3a}.sheet .hb.new{background:#e8f0ff;color:#16365c}.sheet .hb.del{background:#ffe3e3;color:#7a1c1c}
+/* 1.72: several accounts — switch with one tap */
+.accs{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+.accsh{color:#6b7785;font-size:13px}
+.accrow{display:flex;gap:6px;align-items:stretch}
+.accbtn{flex:1;text-align:right;padding:10px 12px;border:1px solid #d5dde7;border-radius:12px;background:#fff;font-size:15px;line-height:1.35;color:#1f2d3d}
+.accbtn span{color:#6b7785;font-size:13px}
+.accbtn small{color:#8a96a3}
+.accbtn.cur{border-color:#2e7d4f;background:#eef8f1}
+.accbtn .accoff{color:#b45309}
+.accdel{flex:none;width:44px;border:1px solid #f0c9c9;border-radius:12px;background:#fff6f6;color:#9b2c2c;font-size:16px}

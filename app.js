@@ -1,7 +1,7 @@
 /* Ticket Monitor mobile (PWA) — the same Supabase database as the desktop program Ticket Monitor 10.x.
    No libraries: REST + auth over fetch, live updates and "who is online" over one WebSocket (Phoenix protocol). */
 'use strict';
-const APP_VERSION = 'mobile 1.71';
+const APP_VERSION = 'mobile 1.72';
 const CFG = window.TM_CONFIG || {};
 const TOPIC = 'realtime:ticketmonitor';
 
@@ -426,6 +426,25 @@ const kv = {
 const SESSION_KEY = 'tm_session';
 function loadSession() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || '{}'); } catch { return {}; } }
 function saveSession(s) { try { localStorage.setItem(SESSION_KEY, JSON.stringify(s)); } catch {} }
+const cacheKey = () => 'cache:' + ((S.session && S.session.uid) || '');      // 1.72: a copy per account (fast switching)
+// 1.72: several accounts on one phone (Edi: office / technician for checks) — switch with one tap
+const ACC_KEY = 'tm_accounts';
+function accList() { try { const l = JSON.parse(localStorage.getItem(ACC_KEY) || '[]'); return Array.isArray(l) ? l.filter(a => a && a.email) : []; } catch { return []; } }
+function accSave(l) { try { localStorage.setItem(ACC_KEY, JSON.stringify(l)); } catch {} }
+const sameMail = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+function accRemember() {                       // the current account (with its newest sign-in) into the list
+  const email = S.session && S.session.email;
+  if (!email || !S.session.remember) return;
+  const old = accList().find(a => sameMail(a.email, email)) || {};
+  const me = {email, uid: S.session.uid || (S.cloud.user || {}).id || old.uid || '', rt: S.cloud.rt || S.session.rt || '',
+              name: (S.names && S.cloud.user && S.names[S.cloud.user.id]) || old.name || email.split('@')[0],
+              role: S.loaded ? (S.role === 'admin' ? 'admin' : isTech() ? 'tech' : 'user') : (old.role || '')};
+  accSave([...accList().filter(a => !sameMail(a.email, email)), me].sort((a, b) => a.email.localeCompare(b.email)));
+}
+function accForget(email, all = false) {       // the sign-in ended (rt gone) / removed from the list
+  accSave(all ? accList().filter(a => !sameMail(a.email, email)) : accList().map(a => sameMail(a.email, email) ? {...a, rt: ''} : a));
+}
+const roleText = r => r === 'admin' ? 'מנהל' : r === 'tech' ? 'טכנאי' : r === 'user' ? 'משרד' : '';
 
 // ───────────── app state ─────────────
 const S = {
@@ -575,16 +594,16 @@ function inspectorValues(channel) {     // מפקח: names for every group + nam
 // ───────────── start ─────────────
 async function start() {
   if ('serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => r.update()).catch(() => {}); } catch {} }
-  S.cloud.onSession = () => { if (S.session.remember) { S.session.rt = S.cloud.rt; S.session.uid = S.cloud.user.id || S.session.uid; saveSession(S.session); } };
+  S.cloud.onSession = () => { if (S.session.remember) { S.session.rt = S.cloud.rt; S.session.uid = S.cloud.user.id || S.session.uid; saveSession(S.session); accRemember(); } };
   if (S.session.remember && S.session.rt) {
     S.cloud.rt = S.session.rt;
-    const cache = await kv.get('cache');
+    const cache = await kv.get(cacheKey());
     if (usableCache(cache)) return quickStart(cache);    // instant: last data at once, connect + catch up in the background
     renderLoading('מתחבר...');
     try { await S.cloud.refresh(); return enterOnline(); }
     catch (e) {
-      if (e instanceof OfflineError) { const c = await kv.get('cache'); if (c) return enterOffline(c); return renderLogin('אין חיבור לשרת.'); }
-      S.session.rt = ''; saveSession(S.session);
+      if (e instanceof OfflineError) { const c = await kv.get(cacheKey()); if (c) return enterOffline(c); return renderLogin('אין חיבור לשרת.'); }
+      S.session.rt = ''; saveSession(S.session); accForget(S.session.email);
       return renderLogin('הכניסה הקודמת הסתיימה — יש להתחבר מחדש.');
     }
   }
@@ -665,7 +684,7 @@ function renderLoading(t) { app().innerHTML = `<div class="loading">${esc(t)}</d
 
 async function renderLogin(msg) {
   S.view = 'login';
-  const cache = await kv.get('cache');
+  const cache = await kv.get(cacheKey());
   app().innerHTML = `<div class="screen"><div class="login">
     <div class="logo">Ticket Monitor</div><div class="lsub">כניסה עם הדוא"ל והסיסמה שלך</div>
     <input id="email" class="inp" type="email" autocomplete="username" placeholder="דוא&quot;ל" value="${esc(S.session.email || '')}">
@@ -674,6 +693,8 @@ async function renderLogin(msg) {
     <button id="go" class="big">כניסה</button>
     <div id="err" class="err">${esc(msg || '')}</div>
     ${cache && (!cache.uid || !S.session.uid || cache.uid === S.session.uid) ? `<button id="off" class="ghost">אין חיבור? פתח עותק אחרון (<bdi dir="ltr">${esc(cache.saved_text || '')}</bdi>, קריאה בלבד)</button>` : ''}
+    ${accList().filter(a => a.rt).length ? `<div class="accs"><div class="accsh">או חשבון שמור:</div>${accList().filter(a => a.rt).map(a =>
+      `<button class="accbtn" data-acc="${esc(a.email)}">👤 <b>${esc(a.name || a.email)}</b> <span>${esc(roleText(a.role))}</span><br><small dir="ltr">${esc(a.email)}</small></button>`).join('')}</div>` : ''}
     <div class="note">הוספה למסך הבית: iPhone — שיתוף ← "הוסף למסך הבית" · Android — תפריט ⋮ ← "הוסף למסך הבית"</div>
   </div></div>`;
   const go = async () => {
@@ -684,11 +705,64 @@ async function renderLogin(msg) {
     catch (e) { $('#go').disabled = false; $('#err').textContent = e instanceof AuthError ? e.message : errText(e); return; }
     S.session = {email, uid: S.cloud.user.id || '', remember: $('#rem').checked, rt: $('#rem').checked ? S.cloud.rt : ''};
     saveSession(S.session);
+    accRemember();
     enterOnline();
   };
   $('#go').onclick = go;
   $('#pw').onkeydown = e => { if (e.key === 'Enter') go(); };
   if ($('#off')) $('#off').onclick = () => enterOffline(cache);
+  document.querySelectorAll('[data-acc]').forEach(b => b.onclick = () => switchTo(b.dataset.acc));
+}
+
+// ───────────── 1.72: switch accounts ─────────────
+function stopLive() {
+  if (S.rt) { try { S.rt.stop(); } catch {} S.rt = null; }
+  clearInterval(S.pollTimer); clearInterval(S.tokTimer); clearTimeout(S.syncT);
+}
+async function leaveCurrent(what) {            // false = stay (unsaved card / closings not sent yet)
+  if (S.card && S.card.dirty && !S.readonly && !await ask('שינויים לא נשמרו', `${what} בלי לשמור את הטיקט?`, 'המשך', 'ביטול', true)) return false;
+  if (pendingList().length && !await ask('סגירות ממתינות', 'יש סגירות שעוד לא נשלחו לשרת — הן יישלחו כשתחזור לחשבון הזה. להמשיך?', 'המשך', 'ביטול', true)) return false;
+  accRemember();
+  stopLive();
+  S.card = null; S.loaded = false; S.limit = 60;
+  return true;
+}
+async function switchTo(email) {
+  const a = accList().find(x => sameMail(x.email, email));
+  if (!a) return;
+  if (S.view !== 'login' && sameMail(email, S.session.email)) return closeSheet();
+  closeSheet();
+  if (S.view !== 'login' && !await leaveCurrent('להחליף משתמש')) return;
+  S.session = {email: a.email, uid: a.uid || '', remember: true, rt: a.rt || ''};
+  saveSession(S.session);
+  S.cloud.at = ''; S.cloud.exp = 0; S.cloud.rt = a.rt || '';
+  if (!a.rt) return renderLogin(`יש להתחבר מחדש כ-${a.name || a.email}.`);
+  toast(`עובר ל-${a.name || a.email}…`);
+  start();
+}
+async function addAccount() {
+  closeSheet();
+  if (!await leaveCurrent('להוסיף חשבון')) return;
+  S.cloud.at = ''; S.cloud.rt = ''; S.cloud.exp = 0;
+  S.session = {remember: true};
+  saveSession(S.session);
+  renderLogin('');
+}
+function accountsSheet() {
+  const cur = S.session.email, list = accList();
+  if (!list.some(a => sameMail(a.email, cur)) && cur) list.unshift({email: cur, name: myName(), role: S.role === 'admin' ? 'admin' : isTech() ? 'tech' : 'user', rt: 'x'});
+  const s = sheet(`<h3>👤 חשבונות בטלפון הזה</h3><div class="accs">${list.map(a => {
+      const me = sameMail(a.email, cur);
+      return `<div class="accrow"><button class="accbtn${me ? ' cur' : ''}" data-acc="${esc(a.email)}">${me ? '✓' : '👤'} <b>${esc(a.name || a.email)}</b> <span>${esc(roleText(a.role))}</span>${a.rt ? '' : ' <span class="accoff">צריך להתחבר</span>'}<br><small dir="ltr">${esc(a.email)}</small></button>${me ? '' : `<button class="accdel" data-del="${esc(a.email)}" title="הסר מהטלפון">✕</button>`}</div>`; }).join('')}</div>
+    <div class="btns"><button class="btn dark" id="accadd">➕ הוסף חשבון</button><button class="btn" id="accclose">סגור</button></div>`);
+  s.querySelectorAll('[data-acc]').forEach(b => b.onclick = () => switchTo(b.dataset.acc));
+  s.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    closeSheet();
+    if (await ask('הסרת חשבון', `להסיר את ${b.dataset.del} מהטלפון? (אפשר להוסיף שוב עם סיסמה)`, 'הסר', 'ביטול', true)) { accForget(b.dataset.del, true); toast('החשבון הוסר'); }
+    accountsSheet();
+  });
+  s.querySelector('#accadd').onclick = addAccount;
+  s.querySelector('#accclose').onclick = closeSheet;
 }
 
 // ───────────── online / offline ─────────────
@@ -713,7 +787,7 @@ async function connectInBackground(cache) {
   catch (e) {
     S.connecting = false;
     if (e instanceof OfflineError) { enterOffline(cache); return; }
-    S.session.rt = ''; saveSession(S.session);
+    S.session.rt = ''; saveSession(S.session); accForget(S.session.email);
     return renderLogin('הכניסה הקודמת הסתיימה — יש להתחבר מחדש.');
   }
   S.connecting = false;
@@ -733,7 +807,7 @@ async function enterOnline() {
   try { await fullLoad(); }
   catch (e) {
     if (e instanceof AuthError) return sessionEnded();
-    const c = await kv.get('cache');      // 1.68: only his own copy, and only when there is no network — else the reason is shown
+    const c = await kv.get(cacheKey());      // 1.68: only his own copy, and only when there is no network — else the reason is shown
     if (c && e instanceof OfflineError && (!c.uid || c.uid === ((S.cloud.user || {}).id || ''))) return enterOffline(c);
     return renderLogin('הטעינה נכשלה: ' + errText(e));
   }
@@ -804,7 +878,7 @@ function saveCache() {
   clearTimeout(cacheTimer);
   cacheTimer = setTimeout(() => {
     if (S.readonly || !S.loaded) return;
-    kv.set('cache', {saved_text: nowText(), at: Date.now(), uid: S.cloud.user.id || '', role: S.role, tm: S.tm, lm: S.lm,
+    kv.set(cacheKey(), {saved_text: nowText(), at: Date.now(), uid: S.cloud.user.id || '', role: S.role, tm: S.tm, lm: S.lm,
       names: S.names, waOff: S.waOff || [], req: S.req || null, maps: S.maps || null, people: S.people || [], peopleFields: S.peopleFields || [], lookups: S.lookups, rows: [...(S.raw || new Map()).values()]});
   }, 3000);
 }
@@ -874,7 +948,7 @@ async function sessionEnded() {
   S.ending = true;
   if (S.rt) S.rt.stop();
   clearInterval(S.pollTimer); clearInterval(S.tokTimer);
-  S.session.rt = ''; saveSession(S.session);
+  S.session.rt = ''; saveSession(S.session); accForget(S.session.email);
   S.ending = false;
   renderLogin('החיבור לשרת הסתיים. יש להתחבר מחדש.');
 }
@@ -943,7 +1017,7 @@ function renderList() {
   S.view = 'list'; S.card = null; track(); unguard();
   if ($('#pickbar') && !S.pick) $('#pickbar').remove();
   app().innerHTML = `<div class="screen">
-    <div class="top"><div class="toprow"><div class="title"><span>Ticket Monitor</span></div><div class="topbtns"><button class="icon" id="duty" title="מי כונן היום">🛡</button>${isTech() ? '' : '<button class="icon" id="ppl" title="עובדים">👥</button>'}<button class="icon" id="set">⚙</button></div></div><div id="pill">${pillHtml()}</div></div>
+    <div class="top"><div class="toprow"><div class="title"><span>Ticket Monitor</span></div><div class="topbtns"><button class="icon" id="acc" title="החלף משתמש">👤</button><button class="icon" id="duty" title="מי כונן היום">🛡</button>${isTech() ? '' : '<button class="icon" id="ppl" title="עובדים">👥</button>'}<button class="icon" id="set">⚙</button></div></div><div id="pill">${pillHtml()}</div></div>
     ${S.readonly ? `<div class="banner grey">הנתונים מ-<bdi dir="ltr">${esc(S.cacheAt)}</bdi>. אפשר לחפש, לפתוח טיקט, להעתיק ולשלוח ב-WhatsApp. שמירה — כשתחזור הרשת.<br><button id="retry">התחבר שוב</button></div>` : ''}
     <input id="q" class="search" type="search" placeholder="🔍  חיפוש: מספר, עיר, רחוב, ארונית…" value="${esc(S.query)}">
     <div class="chips">${CHIPS.map(([k, t]) =>
@@ -951,12 +1025,13 @@ function renderList() {
     <div class="count" id="count"></div><div class="list" id="list"></div>
     ${S.readonly || isTech() ? '' : '<button class="fab" id="new">+</button>'}</div>`;
   $('#set').onclick = settings;
+  $('#acc').onclick = accountsSheet;                // 1.72
   $('#duty').onclick = todayDutySheet;              // 1.62
   if ($('#ppl')) $('#ppl').onclick = () => renderPeople();
   $('#q').oninput = e => { S.query = e.target.value; S.limit = 60; clearTimeout(S.qT); S.qT = setTimeout(renderListBody, 150); };
   document.querySelectorAll('[data-chip]').forEach(b => b.onclick = () => { S.chip = S.chip === b.dataset.chip ? 'all' : b.dataset.chip; S.limit = 60; try { localStorage.setItem('tm_chip', S.chip); } catch {} renderList(); });
   if ($('#new')) $('#new').onclick = () => openCard(null);
-  if ($('#retry')) $('#retry').onclick = () => { if (S.cloud.rt || S.session.rt) { S.cloud.rt = S.cloud.rt || S.session.rt; renderLoading('מתחבר...'); S.cloud.refresh().then(() => kv.get('cache')).then(c => usableCache(c) ? quickStart(c) : enterOnline()).catch(e => e instanceof OfflineError ? (toast('עדיין אין חיבור'), renderList()) : renderLogin('הכניסה הקודמת הסתיימה — יש להתחבר מחדש.')); } else renderLogin('יש להתחבר מחדש.'); };
+  if ($('#retry')) $('#retry').onclick = () => { if (S.cloud.rt || S.session.rt) { S.cloud.rt = S.cloud.rt || S.session.rt; renderLoading('מתחבר...'); S.cloud.refresh().then(() => kv.get(cacheKey())).then(c => usableCache(c) ? quickStart(c) : enterOnline()).catch(e => e instanceof OfflineError ? (toast('עדיין אין חיבור'), renderList()) : renderLogin('הכניסה הקודמת הסתיימה — יש להתחבר מחדש.')); } else renderLogin('יש להתחבר מחדש.'); };
   renderListBody();
 }
 // 1.34 / 10.55: בהמתנה / בעבודה longer than N hours (admin's choice, default 48) since תאריך כניסה
@@ -2249,7 +2324,7 @@ const STATUS_MENU = ['בהמתנה', 'בעבודה', 'המשך טיפול', 'FIN
 function longPress(el, fn, ms = 550) {
   let t = null, x = 0, y = 0;
   const stop = () => { clearTimeout(t); t = null; };
-  el.addEventListener('pointerdown', e => { x = e.clientX; y = e.clientY; stop(); el._lp = false; t = setTimeout(() => { t = null; el._lp = true; fn(); }, ms); });
+  el.addEventListener('pointerdown', e => { x = e.clientX; y = e.clientY; stop(); el._lp = false; t = setTimeout(() => { t = null; if (!el.isConnected || sheetOpen()) return; el._lp = true; fn(); }, ms); });   // 1.72: not after the screen changed
   el.addEventListener('pointermove', e => { if (t && Math.hypot(e.clientX - x, e.clientY - y) > 10) stop(); });
   ['pointerup', 'pointercancel', 'pointerleave'].forEach(k => el.addEventListener(k, stop));
   el.addEventListener('contextmenu', e => { e.preventDefault(); if (!el._lp) { stop(); el._lp = true; fn(); } });
@@ -2576,9 +2651,11 @@ function settings() {
     ${isTech() ? `<p id="pstate">🔔 התראות: …</p><p id="plast" style="color:#6b7785;font-size:13px"></p><div class="btns" id="pbtns"></div>` : ''}
     <p style="color:#6b7785">הוספה למסך הבית: iPhone (Safari) — שיתוף ← "הוסף למסך הבית". Android (Chrome) — תפריט ⋮ ← "התקן אפליקציה" / "הוסף למסך הבית".<br>
     ניהול משתמשים והרשאות — בתוכנית במחשב (⚙ הגדרות ← משתמשים).</p>
+    <div class="btns"><button class="btn" id="sacc">👤 החלף משתמש</button></div>
     <div class="btns"><button class="btn" id="spw" ${S.readonly ? 'disabled' : ''}>שנה סיסמה</button><button class="btn red" id="sout">התנתק</button></div>
     <div class="btns"><button class="btn" id="sclose">סגור</button></div></div>`);
   s.querySelector('#sclose').onclick = closeSheet;
+  s.querySelector('#sacc').onclick = () => { closeSheet(); accountsSheet(); };
   if (isTech()) pushPanel();
   s.querySelector('#sout').onclick = async () => {
     closeSheet();
@@ -2587,7 +2664,9 @@ function settings() {
     clearInterval(S.pollTimer); clearInterval(S.tokTimer);
     await pushDisable();                                   // 1.48: no more notifications of this user here
     await S.cloud.signOut();
+    accForget(S.session.email, true);                     // 1.72: off this phone; the other accounts stay
     S.session.rt = ''; saveSession(S.session);
+    S.loaded = false; S.card = null;
     renderLogin('');
   };
   s.querySelector('#spw').onclick = () => {
