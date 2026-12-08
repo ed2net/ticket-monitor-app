@@ -1,7 +1,7 @@
 /* Ticket Monitor mobile (PWA) — the same Supabase database as the desktop program Ticket Monitor 10.x.
    No libraries: REST + auth over fetch, live updates and "who is online" over one WebSocket (Phoenix protocol). */
 'use strict';
-const APP_VERSION = 'mobile 1.72';
+const APP_VERSION = 'mobile 1.73';
 const CFG = window.TM_CONFIG || {};
 const TOPIC = 'realtime:ticketmonitor';
 
@@ -234,13 +234,27 @@ class Cloud {
     if (r.status >= 400) { let d = null; try { d = await r.json(); } catch {} throw this.err(r.status === 400 && d && d.statusCode ? +d.statusCode || 400 : r.status, d); }
     return r;
   }
-  photos(tid) { return this.fetchAll('ticket_photos', `select=id,ticket_id,path,by_name,size,created_at&ticket_id=eq.${+tid}&order=id`); }
-  async addPhoto(tid, blob, by) {
+  async photos(tid) {                     // 1.73: + geo / geo_acc / geo_src (SQL 34); without it — the old columns
+    const base = 'id,ticket_id,path,by_name,size,created_at';
+    if (S.photoGeo !== false) {
+      try { const r = await this.fetchAll('ticket_photos', `select=${base},geo,geo_acc,geo_src&ticket_id=eq.${+tid}&order=id`); S.photoGeo = true; return r; }
+      catch (e) { if (!(e instanceof CloudError) || e instanceof OfflineError || e instanceof AuthError || !/geo|42703|PGRST204|column/i.test(String(e.message) + e.code)) throw e; S.photoGeo = false; }
+    }
+    return this.fetchAll('ticket_photos', `select=${base}&ticket_id=eq.${+tid}&order=id`);
+  }
+  async addPhoto(tid, blob, by, g = null) {
     const path = `${+tid}/${Math.random().toString(16).slice(2, 10)}${Date.now().toString(16).slice(-8)}.jpg`;
     await this.bin('POST', `/storage/v1/object/ticket-photos/${path}`, blob, {'Content-Type': 'image/jpeg', 'x-upsert': 'false'});
     try {
-      const rows = await this.req('POST', '/rest/v1/ticket_photos?select=id,ticket_id,path,by_name,size,created_at',
-        {ticket_id: +tid, path, by_name: by || '', size: blob.size || 0}, {Prefer: 'return=representation'});
+      const row = {ticket_id: +tid, path, by_name: by || '', size: blob.size || 0};
+      const withGeo = g && g.geo && S.photoGeo !== false ? {...row, geo: g.geo, geo_acc: g.acc == null ? null : g.acc, geo_src: g.src || ''} : null;
+      let rows;
+      try { rows = await this.req('POST', '/rest/v1/ticket_photos?select=id,ticket_id,path,by_name,size,created_at', withGeo || row, {Prefer: 'return=representation'}); }
+      catch (e) {                         // 1.73: no SQL 34 yet — the photo without its place
+        if (!withGeo || !(e instanceof CloudError) || e instanceof OfflineError || !/geo|42703|PGRST204|column/i.test(String(e.message) + e.code)) throw e;
+        S.photoGeo = false;
+        rows = await this.req('POST', '/rest/v1/ticket_photos?select=id,ticket_id,path,by_name,size,created_at', row, {Prefer: 'return=representation'});
+      }
       return (rows || [])[0] || {ticket_id: +tid, path};
     } catch (e) {
       try { await this.bin('DELETE', '/storage/v1/object/ticket-photos', JSON.stringify({prefixes: [path]}), {'Content-Type': 'application/json'}); } catch {}
@@ -1268,6 +1282,13 @@ function onEdit(col) {
   if (col === 'city') { const dl = $('#dl-site'); if (dl) dl.innerHTML = lookupValues('site', normCity(inputOf('city').value)).map(v => `<option value="${esc(v)}">`).join(''); }
   if (col === 'sent_by') { const dl = $('#dl-sent_group'); if (dl) dl.innerHTML = lookupValues('channel', norm(inputOf('sent_by').value)).map(v => `<option value="${esc(v)}">`).join(''); }
   if (col === 'sent_by' || col === 'sent_group') { const dl = $('#dl-inspector'); if (dl && inputOf('sent_group')) dl.innerHTML = inspectorValues(inputOf('sent_group').value).map(v => `<option value="${esc(v)}">`).join(''); }
+  if (isTech() && (col === 'status' || col === 'close_date') && c.id != null && !S.readonly) {   // 1.73: FINISH only via «סגור תקלה»
+    const v0 = values(), wantFin = col === 'status' ? stClass({status: v0.status, close_date: ''}) === 'finish' : !!parseDate(v0.close_date);
+    if (wantFin && stClass(c.before) !== 'finish') {
+      inputOf('status').value = c.before.status || ''; if (inputOf('close_date')) inputOf('close_date').value = c.before.close_date || '';
+      toast('לסגירה — «✓ סגור תקלה» (תמונה + מיקום)', 3500); updateSave(); closeByTech(); return;
+    }
+  }
   if (col === 'status') {                 // a closed status fills the close date (if empty)
     const st = stClass({status: inputOf('status').value, close_date: ''});
     const cd = inputOf('close_date');
@@ -1354,7 +1375,7 @@ async function closeByTech() {            // 1.44 → 1.66: the 3-step closing i
   let had = 0, hadRows = [];
   if (S.photosOk === true) { try { hadRows = await S.cloud.photos(c.id); had = hadRows.length; } catch {} }
   const W = {id: c.id, step: 1, before: v, addr: Object.fromEntries(WZ_ADDR.map(([k]) => [k, v[k] || ''])), cab: null, fault: null,
-    sol: v.solution || '', files: [], had, photoReq: S.photosOk === true, hadRows, ct: v.close_type || '', st: 'FINISH',
+    sol: v.solution || '', files: [], geos: [], had, photoReq: S.photosOk === true, hadRows, ct: v.close_type || '', st: 'FINISH',
     code: v.infrastructure || '', cd: nowText(), notes: v.notes || '', busy: false};
   S.wiz = W;
   wzRender();
@@ -1367,7 +1388,7 @@ function wzRender() {
   const r = W.before, st = W.step;
   const steps = `<div class="wz-steps">${WZ_STEPS.map((t, i) => `<div class="${i + 1 < st ? 'done' : i + 1 === st ? 'on' : ''}"><i></i>${i + 1 < st ? '✓ ' : ''}${i + 1}. ${t}</div>`).join('')}</div>`;
   const gpsBox = (kind, g, title, help) => `<div class="wz-gps${g ? ' ok' : ''}"><div><b>${g ? '✓ נשמר' : 'עוד לא נשמר'}</b><small>${g
-      ? `<bdi dir="ltr">${esc(g.geo)}</bdi> · ±${g.acc} מ׳ · ${esc(g.at.slice(11))}${g.dist != null ? ' · ' + mText(g.dist) + ' מהארונית' : ''}`
+      ? `${g.src === 'photo' ? '📷 מהתמונה · ' : ''}<bdi dir="ltr">${esc(g.geo)}</bdi>${g.acc ? ` · ±${g.acc} מ׳` : ''} · ${esc(g.at.slice(11))}${g.dist != null ? ' · ' + mText(g.dist) + ' מהארונית' : ''}`
       : esc(help)}</small></div><button class="btn b" data-gps="${kind}" type="button">${g ? '📍 שוב' : '📍 ' + esc(title)}</button></div>`;
   let body = '';
   if (st === 1) {
@@ -1439,6 +1460,8 @@ function wzHook() {
     try {
       const g = await myPlace(), p = [g[0], g[1]], at = nowText(), kind = b.dataset.gps;
       const cabP = kind === 'cab' ? wzSavedCab(W) : (W.cab ? parseGeo(W.cab.geo) : wzSavedCab(W));
+      const far = placeFar(p, cabP);                                     // 1.73: not from home
+      if (far) { wzRender(); return info(kind === 'cab' ? 'מיקום הארונית' : 'מקום התקלה', farText(far)); }
       W[kind] = {geo: geoText(p), acc: g[2], at, dist: cabP ? distM(p, cabP) : null};
       if (g[2] > 100) toast(`הדיוק נמוך (±${g[2]} מ׳) — אם אפשר, צא החוצה ונסה שוב`, 5000);
     } catch (e) { info('מיקום', e.message + '\n\nהמיקום נלקח רק מה-GPS של הטלפון — בלי זה אי אפשר לסגור את התקלה.'); }
@@ -1447,10 +1470,18 @@ function wzHook() {
   const add = $('#wzadd'); if (add) add.onchange = async e => {
     const fs = [...(e.target.files || [])]; e.target.value = ''; if (!fs.length) return;
     toast('מכין תמונות…');
-    for (const f of fs) W.files.push(await shrinkImage(f, 1600, 0.72));
+    for (const f of fs) {
+      const g = await photoGeo(f);                                       // 1.73: the place at the moment of the photo
+      W.files.push(await shrinkImage(f, 1600, 0.72)); W.geos.push(g);
+      if (g && !W.fault && (g.acc == null || g.acc <= 100)) {
+        const p = parseGeo(g.geo), ref = W.cab ? parseGeo(W.cab.geo) : wzSavedCab(W), far = placeFar(p, ref);
+        if (far) toast(farText(far), 6000);
+        else { W.fault = {geo: g.geo, acc: g.acc == null ? 0 : g.acc, at: g.at, dist: ref ? distM(p, ref) : null, src: 'photo'}; toast('📍 מקום התקלה נלקח מהתמונה', 3000); }
+      }
+    }
     wzRender();
   };
-  el.querySelectorAll('[data-x]').forEach(b => b.onclick = () => { W.files.splice(+b.dataset.x, 1); wzRender(); });
+  el.querySelectorAll('[data-x]').forEach(b => b.onclick = () => { W.files.splice(+b.dataset.x, 1); W.geos.splice(+b.dataset.x, 1); wzRender(); });
   $('#wzx').onclick = async () => { if (await ask('סגירת תקלה', 'לצאת? מה שמילאת כאן לא יישמר.', 'צא', 'המשך למלא')) wzClose(); };
   $('#wzback').onclick = async () => { if (W.step === 1) { if (await ask('סגירת תקלה', 'לצאת? מה שמילאת כאן לא יישמר.', 'צא', 'המשך למלא')) wzClose(); } else { W.step--; wzRender(); } };
   $('#wznext').onclick = async () => {
@@ -1480,17 +1511,17 @@ async function wzSubmit() {
   const W = S.wiz, c = S.card; if (!W || !c) return;
   W.busy = true; wzRender();
   const {after, changed, cab} = wzResult(W);
-  const msg = wzMessage(W, after), group = after.sent_group, id = c.id, files = W.files.slice();
+  const msg = wzMessage(W, after), group = after.sent_group, id = c.id, files = W.files.slice(), geos = W.geos.slice();
   try {
     const res = await saveChanges(c, after, changed);
     if (!res) { W.busy = false; return wzRender(); }
     c.dirty = false;
     if (cab) { try { const row = await S.cloud.saveCab(cab); S.cabs = S.cabs || new Map(); S.cabs.set(cab.key, row); } catch {} }
-    if (files.length) { try { await uploadPhotos(id, files); } catch (e) { toast('התמונות לא נשמרו בטיקט: ' + (e.message || e), 5000); } }
+    if (files.length) { try { await uploadPhotos(id, files, geos); } catch (e) { toast('התמונות לא נשמרו בטיקט: ' + (e.message || e), 5000); } }
   } catch (e) {
     W.busy = false;
     if (e instanceof OfflineError) {      // no internet on the spot: kept on the phone, sent when the connection is back
-      await pendingAdd({id, version: c.rec._v, body: recToDb(after, changed), cab, files: await Promise.all(files.map(blobToData)), fdt: after.fdt});
+      await pendingAdd({id, version: c.rec._v, body: recToDb(after, changed), cab, files: await Promise.all(files.map(blobToData)), geos, fdt: after.fdt});
       wzClose(); closeCard();
       info('אין חיבור', `הסגירה של טיקט ${after.fdt} נשמרה בטלפון ותישלח לבד כשיחזור האינטרנט (המיקום והשעה — מהמקום).\nאת ההודעה ל-WhatsApp שלח כשיש קליטה.`);
       return;
@@ -1526,7 +1557,7 @@ async function pendingFlush() {
           if (!row) { const again = await S.cloud.getTicket(p.id); row = again ? await S.cloud.updateTicket(p.id, +again.version, p.body) : null; }
           if (row) applyRow(row);
           if (p.cab) { try { await S.cloud.saveCab(p.cab); } catch {} }
-          if (p.files && p.files.length && S.photosOk !== false) await uploadPhotos(p.id, await Promise.all(p.files.map(dataToBlob)));
+          if (p.files && p.files.length && S.photosOk !== false) await uploadPhotos(p.id, await Promise.all(p.files.map(dataToBlob)), p.geos || []);
         }
         pendingSave(pendingList().filter(x => x.id !== p.id)); sent++;
         toast(`הסגירה של טיקט ${p.fdt} נשלחה`, 4000);
@@ -1728,14 +1759,52 @@ async function photoUrl(path) {
   if (!PHOTO_URLS.has(path)) PHOTO_URLS.set(path, URL.createObjectURL(await S.cloud.photoBlob(path)));
   return PHOTO_URLS.get(path);
 }
-async function uploadPhotos(tid, files) {
+async function uploadPhotos(tid, files, geos = []) {
   const out = [];
-  for (const f of files) {
-    const small = f.type === 'image/jpeg' && f.size < 400000 ? f : await shrinkImage(f, 1600, 0.72);
-    out.push(await S.cloud.addPhoto(tid, small, myName()));
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i], small = f.type === 'image/jpeg' && f.size < 400000 ? f : await shrinkImage(f, 1600, 0.72);
+    out.push(await S.cloud.addPhoto(tid, small, myName(), geos[i] || null));
   }
   return out;
 }
+// ───────────── 1.73: where a photo was taken — the camera's GPS in the file (EXIF), or the phone now (a fresh photo) ─────────────
+const PLACE_MAX = 500;                     // m — a technician's fault place farther from the cabinet is refused (Edi)
+const FRESH_MS = 10 * 60e3;                // a photo made in the last 10 min = made here and now
+async function exifGps(file) {             // → [lat, lng] from the JPEG EXIF, or null
+  try {
+    const b = new DataView(await file.slice(0, 256 * 1024).arrayBuffer());
+    if (b.getUint16(0) !== 0xFFD8) return null;
+    let o = 2;
+    while (o + 4 < b.byteLength) {
+      const m = b.getUint16(o), len = b.getUint16(o + 2);
+      if (m === 0xFFE1 && b.getUint32(o + 4) === 0x45786966) {          // APP1 "Exif"
+        const t = o + 10, le = b.getUint16(t) === 0x4949;
+        const u16 = x => b.getUint16(x, le), u32 = x => b.getUint32(x, le);
+        const ifd = x => { const n = u16(x), e = {}; for (let i = 0; i < n; i++) { const p = x + 2 + i * 12; e[u16(p)] = {type: u16(p + 2), cnt: u32(p + 4), off: p + 8}; } return e; };
+        const ifd0 = ifd(t + u32(t + 4)); if (!ifd0[0x8825]) return null;
+        const g = ifd(t + u32(ifd0[0x8825].off));
+        const rat = (e, k) => { const a = t + u32(e.off) + k * 8; return u32(a) / (u32(a + 4) || 1); };
+        const dms = e => e && e.cnt >= 3 ? rat(e, 0) + rat(e, 1) / 60 + rat(e, 2) / 3600 : null;
+        let lat = dms(g[2]), lng = dms(g[4]);
+        if (lat == null || lng == null || (!lat && !lng)) return null;
+        if (g[1] && String.fromCharCode(b.getUint8(g[1].off)) === 'S') lat = -lat;
+        if (g[3] && String.fromCharCode(b.getUint8(g[3].off)) === 'W') lng = -lng;
+        return [r6(lat), r6(lng)];
+      }
+      if ((m & 0xFF00) !== 0xFF00) break;
+      o += 2 + len;
+    }
+  } catch {}
+  return null;
+}
+async function photoGeo(file) {            // → {geo, acc, src, at} or null
+  const e = await exifGps(file);
+  if (e) return {geo: geoText(e), acc: null, src: 'exif', at: nowText()};
+  if (Date.now() - (file.lastModified || 0) > FRESH_MS) return null;      // an old picture from the gallery — no place
+  try { const g = await myPlace(); return {geo: geoText([g[0], g[1]]), acc: g[2], src: 'gps', at: nowText()}; } catch { return null; }
+}
+const placeFar = (p, ref) => { const d = p && ref ? distM(p, ref) : null; return d != null && d > PLACE_MAX ? d : 0; };
+const farText = d => `המיקום ${mText(d)} מהארונית — הוא לא נשמר.\nמקום התקלה נשמר רק כשאתה במקום העבודה (עד ${PLACE_MAX} מ׳ מהארונית).`;
 async function photoBox() {
   const box = $('#photobox'); if (!box || !S.card) return;
   const c = S.card;
@@ -1756,8 +1825,15 @@ async function photoBox() {
   $('#phadd').onchange = async e => {
     const add = [...(e.target.files || [])]; e.target.value = '';
     if (!add.length) return;
+    const geos = []; for (const f of add) geos.push(await photoGeo(f));                  // 1.73: at the moment of the photo
+    photoBox.geos = geos;
+    const fg = inputOf('fault_geo'), first = geos.find(g => g && (g.acc == null || g.acc <= 100));
+    if (isTech() && fg && !norm(fg.value) && first && canEdit('fault_geo')) {
+      const far = placeFar(parseGeo(first.geo), cabPoint());
+      if (far) toast(farText(far), 6000); else { fg.value = first.geo; onEdit('fault_geo'); placeRefresh(); toast('מקום התקלה נלקח מהתמונה — לשמירה לחץ «שמור»', 4000); }
+    }
     toast(`מעלה ${add.length} תמונות…`);
-    try { await uploadPhotos(c.id, add); toast('התמונות נשמרו בטיקט'); }
+    try { await uploadPhotos(c.id, add, photoBox.geos || []); toast('התמונות נשמרו בטיקט'); }
     catch (err) { info('תמונות', 'התמונות לא נשמרו: ' + (err.message || err) + (err instanceof OfflineError ? '\nנסה שוב כשיש חיבור.' : '')); }
     photoBox();
   };
@@ -1766,11 +1842,12 @@ function photoView(c, i) {
   const rows = c.photos || []; if (!rows[i]) return;
   const p = rows[i], office = !isTech() && !S.readonly;
   const s = sheet(`<h3>תמונה ${i + 1} / ${rows.length}</h3><div class="pbig"><img id="pbig" alt=""></div>
-    <div class="hint">${esc(p.by_name || '')} · <bdi dir="ltr">${esc(photoWhen(p))}</bdi></div>
+    <div class="hint">${esc(p.by_name || '')} · <bdi dir="ltr">${esc(photoWhen(p))}</bdi>${p.geo ? ` · 📍 ${p.geo_src === 'exif' ? 'מהמצלמה' : 'GPS'}${p.geo_acc ? ` ±${p.geo_acc} מ׳` : ''} <button class="wazebtn" id="pwaze" type="button">Waze</button>` : ''}</div>
     <div class="btns">${i > 0 ? '<button class="btn" id="pprev">▶</button>' : ''}${i < rows.length - 1 ? '<button class="btn" id="pnext">◀</button>' : ''}
     ${office ? '<button class="btn danger" id="pdel">🗑 מחק</button>' : ''}<button class="btn" id="pclose">סגור</button></div>`);
   photoUrl(p.path).then(u => { const im = s.querySelector('#pbig'); if (im) im.src = u; }).catch(() => {});
   s.querySelector('#pclose').onclick = closeSheet;
+  const pw = s.querySelector('#pwaze'); if (pw) pw.onclick = () => { const g = parseGeo(p.geo); if (g) window.open(wazeLL(g), '_blank'); };
   const pv = s.querySelector('#pprev'); if (pv) pv.onclick = () => photoView(c, i - 1);
   const nx = s.querySelector('#pnext'); if (nx) nx.onclick = () => photoView(c, i + 1);
   const dl = s.querySelector('#pdel');
@@ -2060,6 +2137,7 @@ async function pinFault() {
   const g = inputOf('fault_geo'); if (!g) return;
   const r = await placeSheet('מקום התקלה' + (S.card.rec ? ' · טיקט ' + S.card.rec.fdt : ''), g.value, 'נשמר עם הטיקט — בלחיצה על «שמור».');
   if (!r) return;
+  if (!r.deleted && isTech()) { const far = placeFar(parseGeo(r.geo), cabPoint()); if (far) return info('מקום התקלה', farText(far)); }   // 1.73
   g.value = r.deleted ? '' : r.geo;
   onEdit('fault_geo');
   placeRefresh();
@@ -2417,6 +2495,10 @@ async function changeRecs(rs, change, title) {
 }
 async function setStatusRecs(rs, status) {
   const fin = stClass({status, close_date: ''}) === 'finish', now = nowText();
+  if (fin && isTech()) {                  // 1.73: a technician closes only through «סגור תקלה» (photo + GPS)
+    const r = rs.find(x => stClass(x) !== 'finish'); if (!r) return renderListBody();
+    toast('לסגירה — «✓ סגור תקלה» (תמונה + מיקום)', 3500); openCard(r.id); setTimeout(() => { if (S.card && S.card.id === r.id) closeByTech(); }, 300); return;
+  }
   const n = await changeRecs(rs, r => fin ? {status, close_date: norm(r.close_date) ? r.close_date : now} : {status, close_date: ''}, 'שינוי סטטוס');
   if (!n) return renderListBody();
   toast(`סטטוס ${status}: ${n} טיקטים`);
