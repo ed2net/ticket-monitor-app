@@ -1,7 +1,7 @@
 /* Ticket Monitor mobile (PWA) — the same Supabase database as the desktop program Ticket Monitor 10.x.
    No libraries: REST + auth over fetch, live updates and "who is online" over one WebSocket (Phoenix protocol). */
 'use strict';
-const APP_VERSION = 'mobile 1.74';
+const APP_VERSION = 'mobile 1.75';
 const CFG = window.TM_CONFIG || {};
 const TOPIC = 'realtime:ticketmonitor';
 
@@ -792,6 +792,7 @@ function loadFromCache(cache) {
   S.loaded = true;
 }
 function quickStart(cache) {
+  tbReset();                                          // 1.75: another account — its own «משימות»
   loadFromCache(cache);
   S.readonly = false; S.connecting = true; S.restOk = true; S.view = 'list';
   renderList();
@@ -817,6 +818,7 @@ async function connectInBackground(cache) {
 }
 
 async function enterOnline() {
+  tbReset();
   S.readonly = false; S.view = 'list';
   renderLoading('טוען טיקטים...');
   try { await fullLoad(); }
@@ -830,7 +832,7 @@ async function enterOnline() {
   renderList();
   afterOnline();
 }
-function afterOnline() { openPending(); pushRefresh(); setTimeout(pushAsk, 1500); }    // 1.48
+function afterOnline() { openPending(); pushRefresh(); setTimeout(pushAsk, 1500); setTimeout(tbInit, 300); }    // 1.48; 1.75: «משימות»
 function enterOffline(cache) {
   S.readonly = true; S.view = 'list'; S.cacheAt = cache.saved_text || '';
   S.names = cache.names || {}; S.lookups = cache.lookups || []; S.waOff = cache.waOff || []; S.req = cache.req || null; S.maps = cache.maps || null; S.people = cache.people || []; S.peopleFields = cache.peopleFields || [];
@@ -1029,10 +1031,11 @@ function refreshLive() {
 
 // ───────────── list ─────────────
 function renderList() {
+  if (S.tb && S.tb.me && (tasksOnly() || S.tbView)) return renderTasks();      // 1.75: «משימות»
   S.view = 'list'; S.card = null; track(); unguard();
   if ($('#pickbar') && !S.pick) $('#pickbar').remove();
   app().innerHTML = `<div class="screen">
-    <div class="top"><div class="toprow"><div class="title"><span>Ticket Monitor</span></div><div class="topbtns"><button class="icon" id="acc" title="החלף משתמש">👤</button><button class="icon" id="duty" title="מי כונן היום">🛡</button>${isTech() ? '' : '<button class="icon" id="ppl" title="עובדים">👥</button>'}<button class="icon" id="set">⚙</button></div></div><div id="pill">${pillHtml()}</div></div>
+    <div class="top"><div class="toprow"><div class="title"><span>Ticket Monitor</span></div><div class="topbtns"><button class="icon" id="acc" title="החלף משתמש">👤</button><button class="icon" id="duty" title="מי כונן היום">🛡</button>${isTech() ? '' : '<button class="icon" id="ppl" title="עובדים">👥</button>'}<button class="icon" id="set">⚙</button></div></div><div id="pill">${pillHtml()}</div>${tbSecTabs('tickets')}</div>
     ${S.readonly ? `<div class="banner grey">הנתונים מ-<bdi dir="ltr">${esc(S.cacheAt)}</bdi>. אפשר לחפש, לפתוח טיקט, להעתיק ולשלוח ב-WhatsApp. שמירה — כשתחזור הרשת.<br><button id="retry">התחבר שוב</button></div>` : ''}
     <input id="q" class="search" type="search" placeholder="🔍  חיפוש: מספר, עיר, רחוב, ארונית…" value="${esc(S.query)}">
     <div class="chips">${CHIPS.map(([k, t]) =>
@@ -1043,6 +1046,7 @@ function renderList() {
   $('#acc').onclick = accountsSheet;                // 1.72
   $('#duty').onclick = todayDutySheet;              // 1.62
   if ($('#ppl')) $('#ppl').onclick = () => renderPeople();
+  tbHookTabs();                                     // 1.75
   $('#q').oninput = e => { S.query = e.target.value; S.limit = 60; clearTimeout(S.qT); S.qT = setTimeout(renderListBody, 150); };
   document.querySelectorAll('[data-chip]').forEach(b => b.onclick = () => { S.chip = S.chip === b.dataset.chip ? 'all' : b.dataset.chip; S.limit = 60; try { localStorage.setItem('tm_chip', S.chip); } catch {} renderList(); });
   if ($('#new')) $('#new').onclick = () => openCard(null);
@@ -2820,7 +2824,7 @@ function settings() {
     await S.cloud.signOut();
     accForget(S.session.email, true);                     // 1.72: off this phone; the other accounts stay
     S.session.rt = ''; saveSession(S.session);
-    S.loaded = false; S.card = null;
+    S.loaded = false; S.card = null; tbReset();
     renderLogin('');
   };
   s.querySelector('#spw').onclick = () => {
@@ -2836,5 +2840,366 @@ function settings() {
     };
   };
 }
+
+// ───────────── 1.75 / 11.58: «משימות» — TaskBack inside Ticket Monitor (SQL 35, the same login) ─────────────
+// מנהל → מפקח / אגף → צוות; the report of a צוות waits for its מפקח (✓ אשר / ↩ החזר לצוות); the approved ones go to
+// «משימות» on the computer. Shown only to the people that have a role in TaskBack (and to the admin).
+const TB_SECS = [['planning', 'תכנון'], ['infra', 'תשתית'], ['optics', 'אופטיקה']];
+const TB_SEC_L = Object.fromEntries(TB_SECS);
+const TB_ST = ['בהמתנה', 'בטיפול', 'ממתין להתקנה', 'ממתין להפעלה', 'הופעל', 'סיבת אי מסירה'];
+const TB_NO = TB_ST[5];
+const tbSecSt = k => TB_ST.map(x => (x === 'הופעל' && k !== 'optics') ? 'בוצע' : x);
+const tbFin = x => x === 'הופעל' || x === 'בוצע';
+const TB_STAGE = {new: 'חדש', supervisor: 'אצל מפקח', team: 'בעבודה', review: 'ממתין לאישור'};
+const TB_ROLE = {admin: 'מנהל', manager: 'מנהל', supervisor: 'מפקח', worker: 'צוות'};
+const TB_ACT = {assign: '→', report: 'דיווח', approve: 'אישר ✓', return: 'החזיר ↩'};
+S.tb = {me: null, jobs: [], pend: [], people: {}, teams: [], depts: [], cfg: {phones: [], reasons: []}, tab: '', cur: null, draft: null, off: false};
+function tbReset() { if (S.tb) clearInterval(S.tb.timer); S.tbView = false;
+  S.tb = {me: null, jobs: [], pend: [], people: {}, teams: [], depts: [], cfg: {phones: [], reasons: []}, tab: '', cur: null, draft: null, off: false}; }
+const tbMgr = () => !!S.tb.me && ['admin', 'manager'].includes(S.tb.me.role);
+const tbSup = () => !!S.tb.me && S.tb.me.role === 'supervisor';
+const tasksOnly = () => S.role === 'tasks';
+const tbPname = u => (S.tb.people[u] || {}).name || userName(u) || '?';
+const tbFmt = d => d ? String(d).slice(8, 10) + '.' + String(d).slice(5, 7) : '';
+const tbToday = () => new Date().toISOString().slice(0, 10);
+const tbOpen = j => (j.items || []).filter(i => !i.done);
+const tbDue = j => { const d = tbOpen(j).map(i => i.due).filter(Boolean).sort(); return d[0] || j.due || ''; };
+const tbCanAssign = j => tbMgr() || (tbSup() && (j.supervisor_uid === S.tb.me.uid || (!j.supervisor_uid && (j.dept_uids || []).includes(S.tb.me.uid))));
+const tbCanReview = j => tbMgr() || (!!j && j.supervisor_uid === S.tb.me.uid);
+const tbJobOf = r => S.tb.jobs.find(j => j.task_id === r.task_id);
+const tbKey = k => `tb_${k}_${(S.cloud.user || {}).id || ''}`;
+const tbMissing = e => e instanceof CloudError && !(e instanceof OfflineError) && !(e instanceof AuthError) && /fw_|PGRST205|42P01|does not exist|not find/i.test(String(e.message) + e.code);
+function tbMyTurn(j) {
+  if (tbMgr()) return j.stage === 'new' || (j.stage === 'review' && !j.supervisor_uid);
+  if (tbSup()) return (j.stage === 'supervisor' && tbCanAssign(j)) || (j.stage === 'review' && j.supervisor_uid === S.tb.me.uid);
+  return j.stage === 'team';
+}
+const tbWaiting = () => (tbMgr() || tbSup() ? S.tb.pend.filter(r => tbCanReview(tbJobOf(r))).length : 0) + S.tb.jobs.filter(tbMyTurn).length;
+async function tbInit() {                 // who am I in TaskBack (null = the section is not shown)
+  if (S.readonly || !S.cloud || !S.cloud.user || !S.cloud.user.id) return;
+  clearInterval(S.tb.timer);
+  S.tb = {me: null, jobs: [], pend: [], people: {}, teams: [], depts: [], cfg: {phones: [], reasons: []}, tab: '', cur: null, draft: null, off: false};
+  try {
+    const r = await S.cloud.req('GET', `/rest/v1/fw_people?select=uid,name,role,active,is_test&uid=eq.${S.cloud.user.id}`);
+    const p = (r || [])[0];
+    S.tb.me = p && p.active ? {uid: p.uid, name: p.name, role: p.role, test: !!p.is_test}
+      : S.role === 'admin' ? {uid: S.cloud.user.id, name: myName(), role: 'admin'} : null;
+    try { localStorage.setItem(tbKey('me'), JSON.stringify(S.tb.me)); } catch {}
+  } catch (e) {
+    if (tbMissing(e)) { S.tb.me = null; S.tb.off = true; return; }          // SQL 35 not run yet
+    try { S.tb.me = JSON.parse(localStorage.getItem(tbKey('me')) || 'null'); } catch {}
+  }
+  if (!S.tb.me) return;
+  await tbLoad();
+  clearInterval(S.tb.timer);
+  S.tb.timer = setInterval(() => { if (!document.hidden && S.view !== 'card') tbLoad(true); }, 60000);
+  tbFlush();
+  if (S.view === 'list' || S.view === 'tasks') (S.view === 'tasks' || tasksOnly() ? renderTasks() : renderList());
+}
+async function tbLoad(notify) {
+  if (!S.tb.me) return;
+  const c = S.cloud, boss = tbMgr() || tbSup();
+  try {
+    const qs = [c.req('GET', '/rest/v1/fw_jobs?select=*&closed=eq.false&order=due.asc'), c.req('GET', '/rest/v1/fw_config?select=key,value'),
+                c.req('GET', '/rest/v1/fw_people?select=uid,name,role,active')];
+    if (boss) qs.push(c.req('GET', '/rest/v1/fw_reports?select=*&status=eq.pending&order=id.asc'),
+                      c.req('GET', '/rest/v1/fw_teams?select=*'), c.req('GET', '/rest/v1/fw_depts?select=*'));
+    const res = await Promise.all(qs);
+    const before = new Set(S.tb.jobs.map(j => j.task_id + j.stage)), beforeR = new Set(S.tb.pend.map(r => r.id));
+    S.tb.jobs = res[0] || [];
+    for (const r of res[1] || []) S.tb.cfg[r.key] = r.value || [];
+    S.tb.people = {}; for (const p of res[2] || []) S.tb.people[p.uid] = p;
+    if (boss) { S.tb.pend = res[3] || []; S.tb.teams = res[4] || []; S.tb.depts = res[5] || []; }
+    try { localStorage.setItem(tbKey('jobs'), JSON.stringify(S.tb.jobs)); localStorage.setItem(tbKey('cfg'), JSON.stringify(S.tb.cfg)); } catch {}
+    if (notify) {
+      const nr = S.tb.pend.filter(r => !beforeR.has(r.id)), nj = S.tb.jobs.filter(j => !before.has(j.task_id + j.stage) && tbMyTurn(j));
+      if (nr.length) toast('🔔 דיווח לאישור: ' + nr.map(r => (tbJobOf(r) || {}).addr || r.task_id).join(', '), 5000);
+      else if (nj.length) toast('🔔 משימה חדשה: ' + nj.map(j => j.addr).join(', '), 5000);
+    }
+  } catch (e) {
+    if (e instanceof AuthError) return;
+    try { S.tb.jobs = JSON.parse(localStorage.getItem(tbKey('jobs')) || '[]'); S.tb.cfg = JSON.parse(localStorage.getItem(tbKey('cfg')) || '{"phones":[],"reasons":[]}'); } catch {}
+    if (notify === false) toast('אין חיבור — מוצגות המשימות האחרונות');
+  }
+  if (S.view === 'tasks') renderTasksBody();
+  else if (S.view === 'list') tbTabsCount();
+}
+function tbSecTabs(on) {                  // «תקלות | משימות» under the title
+  if (!S.tb.me || tasksOnly()) return '';
+  const n = tbWaiting();
+  return `<div class="sectabs"><button class="${on === 'tickets' ? 'on' : ''}" id="sec-t">תקלות</button><button class="${on === 'tasks' ? 'on' : ''}" id="sec-m">משימות${n ? `<span class="secn" id="secn">${n}</span>` : '<span class="secn hidden" id="secn"></span>'}</button></div>`;
+}
+function tbTabsCount() { const b = $('#secn'); if (!b) return; const n = tbWaiting(); b.textContent = n; b.classList.toggle('hidden', !n); }
+function tbHookTabs() {
+  if ($('#sec-t')) $('#sec-t').onclick = () => { S.tbView = false; renderList(); };
+  if ($('#sec-m')) $('#sec-m').onclick = () => { S.tbView = true; renderTasks(); };
+}
+function tbTabsDef() {
+  const t = tbToday(), wk = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10), open = j => tbOpen(j).length > 0;
+  const pend = S.tb.pend.filter(r => tbCanReview(tbJobOf(r)));
+  if (tbMgr()) return [['review', 'לאישור', null, pend.length], ['new', 'חדש', j => j.stage === 'new'],
+    ['supervisor', 'אצל מפקח', j => j.stage === 'supervisor'], ['team', 'בעבודה', j => j.stage === 'team' || j.stage === 'review'], ['all', 'הכל', () => true]];
+  if (tbSup()) return [['review', 'לאישור', null, pend.length], ['deal', 'לחלוקה', j => j.stage === 'supervisor' && tbCanAssign(j)],
+    ['team', 'בעבודה', j => (j.stage === 'team' || j.stage === 'review') && j.supervisor_uid === S.tb.me.uid]];
+  return [['today', 'היום', j => open(j) && (!tbDue(j) || tbDue(j) <= t)], ['week', 'השבוע', j => open(j) && (!tbDue(j) || tbDue(j) <= wk)], ['all', 'הכל', () => true]];
+}
+function renderTasks() {
+  if (!S.tb.me) { S.tbView = false; return renderList(); }
+  S.view = 'tasks'; S.card = null; S.tb.cur = null; S.tb.draft = null; track(); unguard();
+  const role = S.tb.me.test ? 'בודק' : TB_ROLE[S.tb.me.role] || '';
+  app().innerHTML = `<div class="screen">
+    <div class="top"><div class="toprow"><div class="title"><span>Ticket Monitor</span></div><div class="topbtns"><button class="icon" id="tbref" title="רענן">⟳</button><button class="icon" id="acc" title="החלף משתמש">👤</button><button class="icon" id="set">⚙</button></div></div>
+      <div class="sub">${esc(S.tb.me.name || myName())} · ${esc(role)}</div>${tbSecTabs('tasks')}</div>
+    <div class="banner orange hidden" id="tbq"></div>
+    <div class="chips" id="tbchips"></div><div class="list" id="tblist"></div></div>`;
+  $('#set').onclick = settings; $('#acc').onclick = accountsSheet;
+  $('#tbref').onclick = () => tbLoad(false);
+  tbHookTabs();
+  renderTasksBody();
+  window.scrollTo(0, 0);
+}
+function renderTasksBody() {
+  const box = $('#tblist'); if (!box) return;
+  const defs = tbTabsDef();
+  if (!defs.some(d => d[0] === S.tb.tab)) S.tb.tab = defs[0][0];
+  $('#tbchips').innerHTML = defs.map(([k, l, f, n]) => `<button class="chip ${k === S.tb.tab ? 'on' : ''}" data-tbt="${k}">${l} (${n ?? S.tb.jobs.filter(f).length})</button>`).join('');
+  $('#tbchips').querySelectorAll('[data-tbt]').forEach(b => b.onclick = () => { S.tb.tab = b.dataset.tbt; renderTasksBody(); });
+  const d = defs.find(x => x[0] === S.tb.tab);
+  if (S.tb.tab === 'review') {
+    const ls = S.tb.pend.filter(r => tbCanReview(tbJobOf(r)));
+    box.innerHTML = ls.length ? '' : '<div class="tbempty">אין דיווחים לאישור 👍</div>';
+    ls.forEach(r => box.appendChild(tbReviewCard(r)));
+  } else {
+    const ls = S.tb.jobs.filter(d[2]).sort((a, b) => (tbDue(a) || '9') < (tbDue(b) || '9') ? -1 : 1);
+    box.innerHTML = ls.length ? '' : '<div class="tbempty">אין משימות 👍</div>';
+    ls.forEach(j => box.appendChild(tbJobCard(j)));
+  }
+  tbTabsCount();
+  const q = tbQueue().length, qb = $('#tbq');
+  if (qb) { qb.classList.toggle('hidden', !q); qb.textContent = `⏳ ${q} דיווחים ממתינים לשליחה (אין חיבור)`; }
+}
+function tbWho(j) {
+  const a = [];
+  if (j.dept && !j.supervisor_uid) a.push('אגף: ' + esc(j.dept));
+  if (j.supervisor_name) a.push('מפקח: ' + esc(j.supervisor_name));
+  if (j.team) a.push('צוות: ' + esc(j.team));
+  return a.join(' · ');
+}
+const tbStCls = j => j.stage === 'review' ? 'wait' : j.stage === 'team' ? 'work' : j.stage === 'supervisor' ? 'work' : 'new';
+function tbJobCard(j) {
+  const boss = tbMgr() || tbSup(), its = j.items || [], dn = its.filter(i => i.done).length, d = tbDue(j), late = d && d < tbToday();
+  const seen = localStorage.getItem(tbKey('seen_' + j.task_id)), isNew = tbMyTurn(j) && (!seen || seen < j.updated_at);
+  const secs = TB_SECS.filter(([k]) => its.some(i => i.section === k)).map(([k, l]) => `<span class="tbsp${tbFin((j.sections || {})[k]) ? ' ok' : ''}">${l} · ${esc((j.sections || {})[k] || 'בהמתנה')}</span>`).join('');
+  const e = document.createElement('button');
+  e.className = `card tbc tb-${j.return_note && !boss ? 'ret' : tbStCls(j)}`;
+  e.innerHTML = `<div class="row1"><span class="fdt">${esc(j.addr)}${j.shared > 1 ? ' 🔗' : ''}</span>${isNew ? '<span class="badge tbnew">חדש</span>'
+      : `<span class="badge tbb-${tbStCls(j)}">${boss ? TB_STAGE[j.stage] : j.stage === 'review' ? 'ממתין לאישור' : late ? '⚠ ' + tbFmt(d) : d ? 'יעד ' + tbFmt(d) : ''}</span>`}</div>
+    <div class="addr">${esc([j.city, j.mitham, j.cabinet && 'ארונית ' + j.cabinet].filter(Boolean).join(' · '))}${boss && d ? ' · יעד ' + tbFmt(d) : ''}</div>
+    ${boss && tbWho(j) ? `<div class="meta">${tbWho(j)}</div>` : ''}
+    ${!boss && j.return_note ? `<div class="tbret">↩ הוחזר: ${esc(j.return_note)}</div>` : ''}
+    <div class="tbsecs">${secs}${its.length ? `<span class="tbprog">${dn}/${its.length} ✓</span>` : ''}</div>
+    ${tbMgr() && j.stage === 'new' ? '<div class="tbbtns"><span class="tbbt bl" data-a="assign">↗ העבר…</span></div>' : ''}
+    ${tbSup() && S.tb.tab === 'deal' ? '<div class="tbbtns"><span class="tbbt bl" data-a="assign">👥 העבר לצוות</span><span class="tbbt" data-a="self">🛠 אבצע בעצמי</span></div>' : ''}`;
+  e.onclick = ev => { const b = ev.target.closest('[data-a]');
+    if (!b) return tbOpenJob(j);
+    ev.stopPropagation(); b.dataset.a === 'self' ? tbAssign(j, 'self', '') : tbAssignSheet(j); };
+  return e;
+}
+function tbReportLines(r, j) {
+  const its = Object.fromEntries(((j || {}).items || []).map(i => [i.id, i])), out = [];
+  for (const [k, v] of Object.entries(r.sections || {})) out.push(`<b>${TB_SEC_L[k] || k}: ${esc(v)}</b>`);
+  for (const x of r.items_done || []) out.push((x.done ? '✓ ' : '☐ ') + esc((its[x.id] || {}).text || '#' + x.id));
+  for (const [k, v] of Object.entries(r.notes || {})) out.push(`הערות ${TB_SEC_L[k] || k}: ${esc(v)}`);
+  if (r.reason && r.reason.kind) out.push(`סיבת אי מסירה: ${esc(r.reason.kind)} ${esc(r.reason.text || '')} ${esc(r.reason.phone || '')}`);
+  return out.join('<br>') || 'ללא שינויים';
+}
+function tbReviewCard(r) {
+  const j = tbJobOf(r) || {addr: '#' + r.task_id, items: [], city: ''}, e = document.createElement('div');
+  e.className = 'card tbc tb-wait';
+  e.innerHTML = `<div class="row1"><span class="fdt">${esc(j.addr)}</span><span class="badge tbb-wait">ממתין לאישור</span></div>
+    <div class="addr">${esc([j.city, j.cabinet && 'ארונית ' + j.cabinet, r.team || tbPname(r.by_uid), tbFmt(r.created_at)].filter(Boolean).join(' · '))}</div>
+    ${tbMgr() && j.supervisor_name ? `<div class="meta">מפקח: ${esc(j.supervisor_name)}</div>` : ''}
+    <div class="tbrsum">${tbReportLines(r, j)}</div>
+    ${(r.photos || []).length ? '<div class="tbthumbs" data-th></div>' : ''}
+    <div class="tbbtns"><span class="tbbt g" data-a="ok">✓ אשר</span><span class="tbbt r" data-a="ret">↩ החזר לצוות</span>${tbJobOf(r) ? '<span class="tbbt" data-a="open">✎ פתח</span>' : ''}</div>`;
+  if ((r.photos || []).length) tbThumbs(e.querySelector('[data-th]'), r.photos);
+  e.onclick = ev => { const b = ev.target.closest('[data-a]'); if (!b) return;
+    if (b.dataset.a === 'ok') tbReview(r, true, '');
+    else if (b.dataset.a === 'ret') tbReturnSheet(r);
+    else tbOpenJob(tbJobOf(r)); };
+  return e;
+}
+async function tbThumbs(box, photos) {
+  for (const p of photos.slice(0, 8)) {
+    try {
+      const b = await (await S.cloud.bin('GET', `/storage/v1/object/authenticated/fw-photos/${p.path}`)).blob(), u = URL.createObjectURL(b);
+      const a = document.createElement('span'); a.className = 'tbth'; a.style.backgroundImage = `url(${u})`;
+      a.onclick = ev => { ev.stopPropagation(); window.open(u, '_blank'); };
+      box.appendChild(a);
+    } catch {}
+  }
+}
+async function tbRpc(name, args) {
+  try { return await S.cloud.req('POST', `/rest/v1/rpc/${name}`, args); }
+  catch (e) { return e instanceof OfflineError ? 'offline' : (e.message || 'error'); }
+}
+async function tbReview(r, ok, note) {
+  const res = await tbRpc('fw_review', {p_id: r.id, p_ok: ok, p_note: note || ''});
+  closeSheet();
+  if (res !== 'ok') toast(res === 'already' ? 'הדיווח כבר טופל' : res === 'offline' ? 'אין חיבור — נסה שוב' : 'לא בוצע — ' + res, 4000);
+  else toast(ok ? '✓ אושר — עובר למשרד' : '↩ הוחזר לצוות');
+  await tbLoad();
+}
+function tbReturnSheet(r) {
+  const s = sheet(`<h3>↩ החזר לצוות — מה לתקן?</h3><textarea id="tbretn" class="inp" rows="3" placeholder="למשל: חסרה תמונה של הארונית"></textarea>
+    <div class="btns"><button class="btn red" id="tbretgo">החזר</button><button class="btn" id="tbretno">ביטול</button></div>`);
+  s.querySelector('#tbretno').onclick = closeSheet;
+  s.querySelector('#tbretgo').onclick = () => { const n = $('#tbretn').value.trim(); if (!n) return toast('כתוב מה לתקן'); tbReview(r, false, n); };
+}
+function tbAssignSheet(j) {
+  let h = `<h3>↗ העבר: ${esc(j.addr)}</h3><div class="tbopts">`;
+  if (tbMgr()) {
+    const sups = Object.values(S.tb.people).filter(p => p.role === 'supervisor' && p.active);
+    if (sups.length) h += '<div class="tboh">מפקח</div>' + sups.map(p => `<button class="tbopt" data-k="supervisor" data-t="${esc(p.uid)}">👷 ${esc(p.name)}</button>`).join('');
+    if (S.tb.depts.length) h += '<div class="tboh">אגף — לכל המפקחים שלו</div>' + S.tb.depts.map(d => `<button class="tbopt" data-k="dept" data-t="${esc(d.name)}">🏢 ${esc(d.name)}<small>${esc((d.supervisors || []).map(tbPname).join(', '))}</small></button>`).join('');
+  }
+  const my = tbMgr() ? S.tb.teams : S.tb.teams.filter(t => t.supervisor_uid === S.tb.me.uid);
+  if (my.length) h += `<div class="tboh">צוות${tbMgr() ? ' — ישירות (המנהל מאשר)' : ''}</div>` + my.map(t => `<button class="tbopt" data-k="team" data-t="${esc(t.name)}">👥 ${esc(t.name)}<small>${esc((t.members || []).map(tbPname).join(', '))}</small></button>`).join('');
+  h += '<div class="tboh">אחר</div><button class="tbopt" data-k="self" data-t="">🛠 אבצע בעצמי</button></div>';
+  const s = sheet(h);
+  s.querySelectorAll('[data-k]').forEach(b => b.onclick = () => tbAssign(j, b.dataset.k, b.dataset.t));
+}
+async function tbAssign(j, kind, target) {
+  const res = await tbRpc('fw_assign', {p_task: j.task_id, p_kind: kind, p_target: target});
+  closeSheet();
+  if (res !== 'ok') return toast(res === 'offline' ? 'אין חיבור — נסה שוב' : 'לא בוצע — ' + res, 4000);
+  toast('✓ הועבר');
+  await tbLoad();
+  if (kind === 'self') { const f = S.tb.jobs.find(x => x.task_id === j.task_id); if (f) return tbOpenJob(f); }
+  if (S.view === 'tbjob') renderTasks();
+}
+// ---------- the task: sections, ✓ items, notes, photos (GPS of the moment), סיבת אי מסירה → «שלח דיווח» ----------
+function tbOpenJob(j) {
+  S.view = 'tbjob'; S.tb.cur = j; guard();
+  try { localStorage.setItem(tbKey('seen_' + j.task_id), j.updated_at || ''); } catch {}
+  const dr = S.tb.draft = {dirty: false, sections: {...(j.sections || {})}, done: {}, notes: {}, reason: {kind: '', text: '', phone: ''}, photos: []};
+  for (const i of j.items || []) dr.done[i.id] = !!i.done;
+  const q = encodeURIComponent(`${j.addr} ${j.city}`), boss = tbMgr() || tbSup();
+  app().innerHTML = `<div class="screen">
+    <div class="top"><div class="toprow"><div class="title"><button class="back" id="tbback">→</button><span>${esc(j.addr)}</span></div><span class="tbrole">${esc(S.tb.me.test ? 'בודק' : TB_ROLE[S.tb.me.role] || '')}</span></div>
+      <div class="sub">${esc([j.city, j.mitham && 'מתחם ' + j.mitham, j.cabinet && 'ארונית ' + j.cabinet, j.units && "יח' דיור " + j.units, tbDue(j) && 'יעד ' + tbFmt(tbDue(j)), boss && j.team && 'צוות: ' + j.team].filter(Boolean).join(' · '))}</div></div>
+    <div class="tbacts"><a class="tbab waze" href="https://waze.com/ul?q=${q}&navigate=yes" target="_blank">Waze</a><a class="tbab" href="https://www.google.com/maps/search/?api=1&query=${q}" target="_blank">🗺 מפה</a><button class="tbab" id="tboff">📞 משרד</button>${tbCanAssign(j) ? '<button class="tbab" id="tbas">↗ העבר</button>' : ''}</div>
+    ${j.return_note ? `<div class="tbret big">↩ הוחזר ע"י המפקח: ${esc(j.return_note)}</div>` : ''}
+    <div id="tbsecs"></div>
+    <div class="bottom"><button class="btn save tbsend" id="tbsend">✓ שלח דיווח</button></div></div>`;
+  $('#tbback').onclick = async () => { if (S.tb.draft && S.tb.draft.dirty && !await ask('הדיווח לא נשלח', 'לצאת בלי לשלוח?', 'צא', 'המשך', true)) return; renderTasks(); };
+  $('#tboff').onclick = tbOffice;
+  if ($('#tbas')) $('#tbas').onclick = () => tbAssignSheet(j);
+  $('#tbsend').onclick = tbSend;
+  tbRenderJob();
+  window.scrollTo(0, 0);
+}
+function tbRenderJob() {
+  const j = S.tb.cur, dr = S.tb.draft, box = $('#tbsecs'); if (!j || !box) return;
+  const used = TB_SECS.filter(([k]) => (j.items || []).some(i => i.section === k));
+  box.innerHTML = '';
+  for (const [k, lab] of (used.length ? used : TB_SECS.filter(([k]) => k !== 'planning'))) {
+    const st = dr.sections[k] || 'בהמתנה';
+    let h = `<div class="tbsh tb-${k}"><span>${lab}</span><select data-k="${k}">${tbSecSt(k).map(x => `<option${x === st ? ' selected' : ''}>${x}</option>`).join('')}</select></div>`;
+    for (const i of (j.items || []).filter(i => i.section === k)) {
+      const dn = dr.done[i.id];
+      h += `<div class="tbit${dn ? ' dn' : ''}" data-id="${i.id}"><span class="tbcb">${dn ? '✓' : ''}</span><span class="tbtx">${esc(i.text)}<small>${i.due ? 'יעד ' + tbFmt(i.due) : ''}${i.done && i.done_at ? ' · בוצע ' + tbFmt(i.done_at) : ''}</small></span></div>`;
+    }
+    h += `<div class="tbpad"><textarea data-n="${k}" rows="2" placeholder="הערות… (מה נעשה, מה חסר)">${esc(dr.notes[k] || '')}</textarea></div>`;
+    if (st === TB_NO) h += tbReasonHtml();
+    h += `<div class="tbphotos">${dr.photos.filter(p => p.section === k).map(p => `<span class="tbph" style="background-image:url(${p.url})">${p.lat ? '<i>📍</i>' : ''}<b data-del="${p.id}">✕</b></span>`).join('')}
+      <label class="tbph add">＋<small>תמונה</small><input type="file" accept="image/*" data-add="${k}" hidden></label></div>`;
+    const s = document.createElement('div'); s.className = 'tbsec'; s.innerHTML = h; box.appendChild(s);
+  }
+  if ((j.chain || []).length && (tbMgr() || tbSup())) {
+    const c = document.createElement('div'); c.className = 'tbchain';
+    c.innerHTML = '<b>📜 מסלול המשימה</b>' + j.chain.map(x => `<div>${esc(x.by)} <span>${TB_ACT[x.act] || esc(x.act)}</span> ${esc(x.to)}${x.note ? ' — ' + esc(x.note) : ''} <small>· ${tbFmt(String(x.at || '').slice(0, 10))}</small></div>`).join('');
+    box.appendChild(c);
+  }
+  box.querySelectorAll('select[data-k]').forEach(el => el.onchange = () => { dr.sections[el.dataset.k] = el.value; dr.dirty = true; tbRenderJob(); });
+  box.querySelectorAll('.tbit').forEach(el => el.onclick = () => { const id = +el.dataset.id; dr.done[id] = !dr.done[id]; dr.dirty = true; tbAutoStatus(); tbRenderJob(); });
+  box.querySelectorAll('textarea[data-n]').forEach(el => el.oninput = () => { dr.notes[el.dataset.n] = el.value; dr.dirty = true; });
+  box.querySelectorAll('[data-add]').forEach(el => el.onchange = async e => {
+    const f = (e.target.files || [])[0]; e.target.value = ''; if (!f) return;
+    const g = await photoGeo(f), blob = await shrinkImage(f, 1600, 0.72), p = g && g.geo ? parseGeo(g.geo) : null;
+    dr.photos.push({id: Math.random().toString(36).slice(2), section: el.dataset.add, blob, url: URL.createObjectURL(blob),
+      lat: p ? p[0] : null, lng: p ? p[1] : null, at: new Date().toISOString()});
+    dr.dirty = true; tbRenderJob();
+  });
+  box.querySelectorAll('[data-del]').forEach(el => el.onclick = e => { e.preventDefault(); e.stopPropagation(); dr.photos = dr.photos.filter(p => p.id !== el.dataset.del); tbRenderJob(); });
+  box.querySelectorAll('[data-r]').forEach(el => el.onclick = () => { dr.reason.kind = el.dataset.r; dr.dirty = true; tbRenderJob(); });
+  box.querySelectorAll('[data-rt]').forEach(el => el.oninput = () => { dr.reason[el.dataset.rt] = el.value; dr.dirty = true; });
+}
+function tbReasonHtml() {
+  const dr = S.tb.draft, rs = (S.tb.cfg.reasons && S.tb.cfg.reasons.length) ? S.tb.cfg.reasons : [{text: 'וועד הבית מתנגד', phone: true}, {text: 'בעיית תשתית', phone: false}];
+  const sel = rs.find(r => r.text === dr.reason.kind);
+  return `<div class="tbrs">${rs.map(r => `<button class="tbrchip${r.text === dr.reason.kind ? ' on' : ''}" data-r="${esc(r.text)}">${esc(r.text)}</button>`).join('')}</div>
+    <div class="tbpad"><textarea data-rt="text" rows="2" placeholder="פירוט הסיבה">${esc(dr.reason.text)}</textarea>${sel && sel.phone ? `<input type="tel" data-rt="phone" class="ltr" placeholder="טלפון (למשל ועד הבית)" value="${esc(dr.reason.phone)}">` : ''}</div>`;
+}
+function tbAutoStatus() {                 // all ✓ → בוצע / הופעל; not all → בטיפול (as the program does)
+  const j = S.tb.cur, dr = S.tb.draft;
+  for (const [k] of TB_SECS) {
+    const its = (j.items || []).filter(i => i.section === k); if (!its.length) continue;
+    const all = its.every(i => dr.done[i.id]);
+    if (all && !tbFin(dr.sections[k])) dr.sections[k] = k === 'optics' ? 'הופעל' : 'בוצע';
+    if (!all && tbFin(dr.sections[k])) dr.sections[k] = 'בטיפול';
+    if (!all && dr.sections[k] === 'בהמתנה' && its.some(i => dr.done[i.id])) dr.sections[k] = 'בטיפול';
+  }
+}
+function tbOffice() {
+  const ps = S.tb.cfg.phones || [];
+  sheet(`<h3>📞 התקשר למשרד</h3>${ps.length ? ps.map(p => `<a class="tbprow" href="tel:${esc(p.phone)}"><span>${esc(p.name)}<small>${esc(p.role ? p.role + ' · ' : '')}${esc(p.phone)}</small></span><b>📞</b></a>`).join('')
+    : '<p>אין מספרים</p>'}<div class="btns"><button class="btn" onclick="closeSheet()">סגור</button></div>`);
+}
+async function tbSend() {
+  const j = S.tb.cur, dr = S.tb.draft; if (!j || !dr) return;
+  const rep = {task_id: j.task_id, sections: {}, items_done: [], notes: {}, reason: {}, photos: []};
+  for (const [k] of TB_SECS) {
+    if (dr.sections[k] && dr.sections[k] !== (j.sections || {})[k]) rep.sections[k] = dr.sections[k];
+    if ((dr.notes[k] || '').trim()) rep.notes[k] = dr.notes[k].trim();
+  }
+  for (const i of j.items || []) if (!!dr.done[i.id] !== !!i.done) rep.items_done.push({id: i.id, done: !!dr.done[i.id], at: new Date().toISOString()});
+  if (Object.values(dr.sections).includes(TB_NO)) {
+    if (!dr.reason.kind) return toast('בחר סיבת אי מסירה');
+    rep.reason = {...dr.reason};
+  }
+  if (!Object.keys(rep.sections).length && !rep.items_done.length && !Object.keys(rep.notes).length && !dr.photos.length && !rep.reason.kind) return toast('אין שינויים לשליחה');
+  const b = $('#tbsend'); b.disabled = true; b.textContent = 'שולח…';
+  const item = {rep, photos: await Promise.all(dr.photos.map(async p => ({section: p.section, lat: p.lat, lng: p.lng, at: p.at, data: await blobToData(p.blob)})))};
+  const ok = await tbSendOne(item);
+  const direct = tbMgr() || j.supervisor_uid === S.tb.me.uid;       // מנהל / מפקח on his own task — approved at once
+  if (!ok) { const qq = tbQueue(); qq.push(item); tbQueueSet(qq); toast('אין חיבור — הדיווח יישלח לבד כשיחזור', 4000); }
+  else toast(direct ? '✓ הדיווח נשלח למשרד' : '✓ נשלח לאישור המפקח', 3000);
+  S.tb.draft = null;
+  await tbLoad();
+  renderTasks();
+}
+async function tbSendOne(item) {
+  try {
+    const paths = [];
+    for (let n = 0; n < item.photos.length; n++) {
+      const p = item.photos[n], path = `${S.cloud.user.id}/${item.rep.task_id}_${Date.now()}_${n}.jpg`;
+      await S.cloud.bin('POST', `/storage/v1/object/fw-photos/${path}`, await dataToBlob(p.data), {'Content-Type': 'image/jpeg', 'x-upsert': 'true'});
+      paths.push({path, section: p.section, lat: p.lat, lng: p.lng, at: p.at});
+    }
+    await S.cloud.req('POST', '/rest/v1/fw_reports', {...item.rep, photos: paths}, {Prefer: 'return=minimal'});
+    return true;
+  } catch (e) { return false; }
+}
+function tbQueue() { try { return JSON.parse(localStorage.getItem(tbKey('queue')) || '[]'); } catch { return []; } }
+function tbQueueSet(q) { try { localStorage.setItem(tbKey('queue'), JSON.stringify(q)); } catch { toast('הזיכרון בטלפון מלא — שלח כשיש חיבור', 5000); } }
+async function tbFlush() {
+  const q = tbQueue(); if (!q.length || !navigator.onLine || !S.tb.me) return;
+  const rest = [];
+  for (const it of q) if (!await tbSendOne(it)) rest.push(it);
+  tbQueueSet(rest);
+  if (rest.length < q.length) { toast('✓ דיווחים ממתינים נשלחו'); tbLoad(); }
+}
+window.addEventListener('online', () => { if (S.tb && S.tb.me) tbFlush(); });
 
 start();

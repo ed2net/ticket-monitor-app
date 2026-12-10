@@ -369,3 +369,53 @@ body.noscroll{overflow:hidden}
 .wz-wa{width:100%;height:62px;margin-top:22px;border-radius:16px;background:#25a244!important;color:#fff!important;font-size:21px;font-weight:700}
 .wz-grp{margin-top:10px;font-size:15px;color:#5d6d7e}
 .wz-fin{background:#eef1f4}
+
+/* 1.75: «משימות» — TaskBack inside Ticket Monitor */
+.sectabs{display:flex;margin:10px -14px -12px}
+.sectabs button{flex:1;padding:10px 0 11px;font-size:16px;font-weight:700;color:#aab1ba;border-bottom:3px solid transparent}
+.sectabs button.on{color:#fff;border-bottom-color:#4aa3ff}
+.secn{display:inline-block;background:#e6a23c;color:#1f2933;border-radius:9px;font-size:11.5px;padding:0 7px;margin-inline-start:6px;vertical-align:middle}
+.tbc{text-align:right}
+.tbc.tb-new{border-right-color:#2f343b}.tbc.tb-work{border-right-color:#2b6fc2}.tbc.tb-wait{border-right-color:#e6a23c}.tbc.tb-ret{border-right-color:#d6402b}
+.badge.tbnew{background:#d6402b;color:#fff}.tbb-new{background:#eef1f4;color:#2f343b}.tbb-work{background:#e2eefc;color:#22599d}.tbb-wait{background:#fff1d6;color:#7a4b00}
+.tbsecs{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;align-items:center}
+.tbsp{font-size:12px;border-radius:8px;padding:2px 8px;background:#eef3fa;color:#1f3a5f;font-weight:600}.tbsp.ok{background:#e1f3e7;color:#1e6b3a}
+.tbprog{font-size:12px;color:#1e6b3a;font-weight:700}
+.tbret{font-size:13px;color:#b0281a;margin-top:4px}.tbret.big{background:#ffe9e6;border-radius:10px;padding:8px 12px;margin:8px 12px 0}
+.tbbtns{display:flex;gap:6px;margin-top:9px}
+.tbbt{flex:1;height:40px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14.5px;background:#eef1f4;color:#2f3a46}
+.tbbt.g{background:#1f8a4c;color:#fff}.tbbt.r{background:#ffe9e6;color:#b0281a}.tbbt.bl{background:#2b6fc2;color:#fff}
+.tbrsum{font-size:13.5px;line-height:1.55;color:#1f2933;margin-top:6px}
+.tbthumbs{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}.tbth{width:58px;height:58px;border-radius:9px;background:#cfd8dc center/cover;display:block}
+.tbempty{text-align:center;color:#8a96a3;padding:40px 10px;font-size:15px}
+.tbrole{font-size:12px;background:#5b636e;border-radius:10px;padding:2px 9px;font-weight:600;color:#fff}
+.tbacts{display:flex;gap:8px;padding:10px 12px 4px}
+.tbab{flex:1;height:46px;border-radius:12px;background:#fff;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:15px;color:var(--ink);text-decoration:none}
+.tbab.waze{background:#33ccff;border-color:#33ccff;color:#fff}
+#tbsecs{padding-bottom:100px}
+.tbsec{background:#fff;border-radius:14px;margin:8px 12px;box-shadow:0 1px 2px rgba(0,0,0,.08);overflow:hidden}
+.tbsh{display:flex;justify-content:space-between;align-items:center;padding:10px 13px;color:#fff;font-weight:700;font-size:17px;background:#2b6fc2}
+.tbsh.tb-planning{background:#d9822b}.tbsh.tb-optics{background:#25864a}
+.tbsh select{font:600 14px inherit;border-radius:8px;border:none;padding:5px 8px;background:#fff;color:#1f2933;max-width:60%}
+.tbit{display:flex;gap:10px;align-items:center;padding:11px 13px;border-bottom:1px solid #edf0f3;font-size:16px}
+.tbcb{width:28px;height:28px;border-radius:7px;border:2px solid #9aa5b1;flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-size:17px;font-weight:900}
+.tbit.dn .tbcb{background:#1f8a4c;border-color:#1f8a4c}.tbit.dn .tbtx{text-decoration:line-through;color:#8b98a6}
+.tbtx small{display:block;color:#8b98a6;font-size:12px}
+.tbpad{padding:8px 13px}.tbpad textarea,.tbpad input{width:100%;border:1.5px solid #d6dce3;border-radius:12px;padding:10px;font-size:16px;font-family:inherit;margin-top:4px}
+.tbphotos{display:flex;gap:8px;padding:0 13px 12px;flex-wrap:wrap}
+.tbph{position:relative;width:64px;height:64px;border-radius:12px;background:#cfd8dc center/cover}
+.tbph i{position:absolute;bottom:2px;left:4px;font-style:normal;font-size:11px}
+.tbph b{position:absolute;top:2px;left:2px;width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;font-size:12px;display:flex;align-items:center;justify-content:center}
+.tbph.add{display:flex;flex-direction:column;align-items:center;justify-content:center;border:2px dashed #8fb3e0;background:#eef4fc;color:#2b6fc2;font-size:24px}
+.tbph.add small{font-size:11px;font-weight:700}
+.tbrs{display:flex;flex-wrap:wrap;gap:6px;padding:8px 13px 0}
+.tbrchip{font-size:14px;padding:7px 12px;border-radius:14px;background:#f1ebfb;color:#4a2a8a}.tbrchip.on{background:#6b4fbb;color:#fff;font-weight:700}
+.tbchain{background:#fff;border-radius:14px;margin:8px 12px;padding:10px 13px;font-size:13.5px;line-height:1.7;color:#3e4c5b;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.tbchain small{color:#8b98a6}
+.tbsend{flex:1;height:54px;font-size:19px;background:#1f8a4c!important;border-color:#1f8a4c!important;color:#fff!important}
+.tbopts{display:flex;flex-direction:column}
+.tboh{font-size:13px;color:#6b7785;margin:12px 0 2px;font-weight:700}
+.tbopt{text-align:right;padding:12px 4px;border-bottom:1px solid #edf0f3;font-size:16px;font-weight:600}
+.tbopt small{color:#8b98a6;font-weight:400;font-size:13px;margin-inline-start:8px}
+.tbprow{display:flex;justify-content:space-between;align-items:center;padding:11px 4px;border-bottom:1px solid #edf0f3;color:inherit;text-decoration:none;font-size:16px}
+.tbprow small{display:block;color:#8b98a6;font-size:13px}
