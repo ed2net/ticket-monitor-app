@@ -419,3 +419,31 @@ body.noscroll{overflow:hidden}
 .tbopt small{color:#8b98a6;font-weight:400;font-size:13px;margin-inline-start:8px}
 .tbprow{display:flex;justify-content:space-between;align-items:center;padding:11px 4px;border-bottom:1px solid #edf0f3;color:inherit;text-decoration:none;font-size:16px}
 .tbprow small{display:block;color:#8b98a6;font-size:13px}
+
+/* 1.76: the full card like the closing screens — parts in white boxes, labels above, big fields */
+.form.v2{padding:2px 12px 120px}
+.v2 .cpart{margin-top:10px;padding:12px 14px 2px;border-radius:16px}
+.v2 .cpart h3{display:flex;align-items:center;gap:8px;margin:0 0 10px;font-size:19px;font-weight:800;color:#1f2a37}
+.v2 .cpart h3 span{font-size:18px}
+.v2 .cgrid{display:flex;flex-wrap:wrap;gap:0 10px}
+.v2 .f{flex:1 1 100%;min-width:0;flex-wrap:wrap;align-items:center;gap:8px;padding:0;margin-bottom:12px;border-bottom:none}
+.v2 .f.half{flex:1 1 calc(50% - 5px)}
+.v2 .f>label:not(.cal){flex:1 1 100%;display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:15px;font-weight:700;color:#3e4c5b;margin-bottom:-2px}
+.v2 .f>label .fiberbtn,.v2 .f>label .folderbtn,.v2 .f>label .contactbtn,.v2 .f>label .navbtns{margin:0 auto 0 0;display:flex}
+.v2 .f>label button{font-size:13.5px;padding:6px 10px;border-radius:9px}
+.v2 .f input,.v2 .f textarea{height:52px;font-size:19px;font-weight:600;padding:0 14px;border:1.5px solid #d6dce3;border-radius:12px;background:#fff;color:#1f2a37}
+.v2 .f input[readonly],.v2 .f textarea[readonly]:not([data-big]){background:#f2f4f7;color:#4a5866;border-color:#e3e8ee}
+.v2 .f textarea{height:auto;min-height:96px;padding:12px 14px;line-height:1.4}
+.v2 .f input:focus,.v2 .f textarea:focus{border-color:#4aa3ff;background:#fff}
+.v2 .f.changed input,.v2 .f.changed textarea{background:#fff4ce;border-color:#e0c36a}
+.v2 .f input.bad{background:#fff1f1;border-color:#f0b4b4}
+.v2 .f.dt>label:not(.cal){flex-basis:100%}
+.v2 .f.dt input{font-size:18px;text-align:right;padding:0 12px}
+.v2 .f .cal{width:52px;height:52px;border-radius:12px;font-size:21px;background:#fff;border:1.5px solid #d6dce3}
+.v2 .f .now{height:52px;padding:0 12px;border-radius:12px;font-size:15px;font-weight:700;background:#fff;border:1.5px solid #d6dce3}
+.v2 .f.place>label:not(.cal){justify-content:flex-start}
+.v2 .f.place .navbtns{margin:0 auto 0 0}
+.v2 .addrfind{margin:-4px 0 12px;padding:12px;font-size:15px;border-radius:12px}
+.v2 .btn.closet{height:58px;font-size:20px;border-radius:14px;margin-top:14px}
+.v2 .f.rq-open input:placeholder-shown:not([type=date]):not([type=datetime-local]),.v2 .f.rq-open textarea:placeholder-shown{background:#eef9f0;border-color:#93cc9f}
+.v2 ~ .bottom .btn,.bottom .btn{height:54px;font-size:17px;border-radius:14px;padding:0}

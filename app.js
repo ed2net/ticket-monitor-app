@@ -1,7 +1,7 @@
 /* Ticket Monitor mobile (PWA) — the same Supabase database as the desktop program Ticket Monitor 10.x.
    No libraries: REST + auth over fetch, live updates and "who is online" over one WebSocket (Phoenix protocol). */
 'use strict';
-const APP_VERSION = 'mobile 1.75';
+const APP_VERSION = 'mobile 1.76';
 const CFG = window.TM_CONFIG || {};
 const TOPIC = 'realtime:ticketmonitor';
 
@@ -1129,6 +1129,15 @@ function openCard(id, prefill) {
 const TECH_EDIT = new Set(['status', 'close_type', 'infrastructure', 'close_date', 'solution', 'notes', 'fault_place', 'fault_geo', 'remind_at', 'remind_text', 'remind_by', 'remind_before', 'bezeq_order']);   // 1.52: + the place of the fault; 1.59: + מס' הזמנה בזק
 const isTech = () => S.role === 'tech';
 const canEdit = c => !S.readonly && !MISSING.has(c) && (!isTech() || TECH_EDIT.has(c));
+// 1.76 (Edi): the full card looks like the closing screens — parts in white boxes, labels above, big fields;
+// the same order as the table / desktop card, short values two in a row
+const CARD_PARTS = [['🎫', 'טיקט', ['fdt', 'entry_date', 'sent_by', 'sent_group']],
+  ['📍', 'כתובת', ['city', 'site', 'street', 'house', 'entrance', 'cabinet']],
+  ['🔧', 'עבודה', ['work_type', 'contractor', 'escalation_date', 'fault', 'bezeq_order']],
+  ['✅', 'סגירה', ['close_type', 'status', 'infrastructure', 'inspector', 'close_date', 'solution', 'notes']]];
+const CARD_PAIR = new Set(['city', 'site', 'house', 'entrance', 'close_type', 'status', 'infrastructure', 'inspector']);
+const cardParts = () => CARD_PARTS.map(([ic, t, cols]) =>
+  `<div class="box cpart" data-part="${t}"><h3><span>${ic}</span>${t}</h3><div class="cgrid">${cols.map(fieldHtml).join('')}</div></div>`).join('');
 function fieldHtml(c) {
   const v = S.card.before[c] ?? '';
   const ro = !canEdit(c) ? 'readonly' : '';
@@ -1143,7 +1152,7 @@ function fieldHtml(c) {
     : c === 'street' ? '<span class="navbtns"><button class="wazebtn" id="wazebtn" type="button">Waze</button><button class="gmapsbtn" id="gmapsbtn" type="button">Maps</button></span>'     // 1.22 Waze, 1.26 Google Maps
     : c === 'cabinet' ? `<span class="navbtns"><button class="wazebtn" id="cabwaze" type="button">Waze לארונית</button>${S.readonly ? '' : '<button class="pinbtn" id="cabpin" type="button">📍 מיקום הארונית</button>'}</span>` : '';   // 1.52
   const req = reqFields(), vm = isTech() && !canEdit(c) ? '' : req.open.has(LABEL[c]) ? ' rq-open' : req.close.has(LABEL[c]) ? ' rq-close' : '';   // 1.44: a technician — only his fields   // 1.29: required fields
-  return `<div class="f${DATE_COLS.has(c) ? ' dt' : ''}${vm}" id="f-${c}"><label>${esc(LABEL[c])}${fiber}</label>${input}${now}</div>`
+  return `<div class="f${DATE_COLS.has(c) ? ' dt' : ''}${CARD_PAIR.has(c) ? ' half' : ''}${vm}" id="f-${c}"><label>${esc(LABEL[c])}${fiber}</label>${input}${now}</div>`
     + (c === 'fault' ? placeHtml() : '');       // 1.69: the hint under ארונית → «🔁 כאן כבר עבדו» at the top
 }
 function placeHtml() {                  // 1.52: «מקום התקלה» — a short text + the point (GPS / link)
@@ -1226,8 +1235,8 @@ function renderCard() {
     <div class="top"><div class="toprow"><div class="title"><button class="back" id="back">→</button><span>${esc(title)}</span></div>${isNew || isTech() ? '' : '<button class="icon" id="hist">🕘</button>'}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>
     <div id="others"></div><div id="dupnew"></div><div id="remote"></div><div id="histbox"></div><div id="rembox"></div><div id="photobox"></div>
     ${S.readonly ? '<div class="banner grey">מצב לא מקוון — קריאה בלבד. אפשר להעתיק ולשלוח ב-WhatsApp.</div>' : ''}
-    <div class="form">
-      <div class="box first">${COLS.map(fieldHtml).join('')}</div>   <!-- all the fields, same order as the table / desktop card (+ מקום התקלה) -->
+    <div class="form v2">
+      ${cardParts()}   <!-- 1.76: all the fields in 4 parts, same order as the table / desktop card (+ מקום התקלה) -->
       ${datalists()}
       ${!isNew && !S.readonly && !c.deleted && stClass(rec) !== 'finish' ? '<button class="btn closet" id="closet">✓ סגור תקלה</button>' : ''}
     </div>
