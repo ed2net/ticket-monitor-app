@@ -259,7 +259,7 @@ body.noscroll{overflow:hidden}
 .keepph{display:flex;gap:8px;align-items:center;margin-top:6px;font-size:14px;color:#285b34}
 .btn.danger{color:#a12b2b;border-color:#e0a1a1}
 /* 1.66: the technician's 3-step closing (variant A) */
-#wiz{position:fixed;inset:0;z-index:60;background:#eef1f4;display:flex;flex-direction:column;direction:rtl}
+#wiz{position:fixed;inset:0;z-index:15;background:#eef1f4;display:flex;flex-direction:column;direction:rtl}
 .wz-top{background:#1f2a37;color:#fff;padding:12px 16px 10px;flex:none}
 .wz-top h1{margin:0;font-size:20px;display:flex;justify-content:space-between;align-items:center}
 .wz-x{background:none;border:none;color:#fff;font-size:24px;padding:0 4px}
@@ -334,3 +334,38 @@ body.noscroll{overflow:hidden}
 .accbtn.cur{border-color:#2e7d4f;background:#eef8f1}
 .accbtn .accoff{color:#b45309}
 .accdel{flex:none;width:44px;border:1px solid #f0c9c9;border-radius:12px;background:#fff6f6;color:#9b2c2c;font-size:16px}
+
+/* 1.74: the closing in 3 screens (טיקט + כתובת → עבודה → סגירה) — big fields, labels above */
+.wz-top h1{font-size:21px}.wz-sub{font-size:14px}.wz-steps div{font-size:13.5px}.wz-steps div i{height:6px}
+.wz-card{padding:12px 14px 4px;border-radius:16px}
+.wz-card h3{font-size:19px;color:#1f2a37;margin-bottom:10px}
+.wz-grid{display:flex;flex-wrap:wrap;gap:0 10px}
+.wz-grid .wz-f{flex:1 1 100%;min-width:0;margin-bottom:12px}
+.wz-grid .wz-f.half{flex:1 1 calc(50% - 5px)}
+.wz-f label{font-size:15px;font-weight:700;color:#3e4c5b;margin-bottom:5px}
+.wz-f label .st{color:#d64545;font-style:normal}
+.wz-row{display:flex;gap:8px;align-items:center}
+.wz-row>input,.wz-row>select,.wz-row>textarea{flex:1;min-width:0;height:52px;font-size:19px;font-weight:600;padding:0 14px;border-radius:12px}
+.wz-row>textarea.wz-ta{height:auto;min-height:96px;padding:12px 14px;line-height:1.4;resize:vertical}
+.wz-f input.ltr{direction:ltr;text-align:right}
+.wz-f.ro input,.wz-f.ro select,.wz-f.ro textarea{background:#f2f4f7;color:#4a5866;border-color:#e3e8ee}
+.wz-ib{flex:none;min-width:52px;height:52px;border-radius:12px;border:1.5px solid #d6dce3;background:#fff;font-size:21px;display:flex;align-items:center;justify-content:center;padding:0 10px}
+.wz-ib.waze{background:#33ccff;border-color:#33ccff;color:#fff;font-size:14px;font-weight:700}
+.wz-ib.txt{font-size:15px;font-weight:700}
+.wz-chip{margin-top:8px;border:1.5px solid #d6dce3;border-radius:10px;padding:8px 12px;font-size:15px;font-weight:600;background:#f7f9fb;color:#2f3a46}
+.wz-ph{width:88px;height:88px;border-radius:12px}
+.wz-ph.add{flex-direction:column;color:#2b6fc2;background:#eef4fc;border:2px dashed #8fb3e0;font-size:30px}
+.wz-ph.add small{font-size:13px;font-weight:700}
+.wz-bar .btn{height:58px;font-size:20px;font-weight:700;border-radius:14px}
+.wz-back{flex:0 0 36%!important;background:#eef1f4;color:#2f3a46}
+.wz-next{background:#2b6fc2!important;border-color:#2b6fc2!important}
+.wz-next.dis{background:#a9c3e3!important;border-color:#a9c3e3!important}
+.wz-close{flex:2!important;background:#1f8a4c!important;border-color:#1f8a4c!important;color:#fff!important}
+.wz-close.dis{background:#b9dcc8!important;border-color:#b9dcc8!important}
+.wz-done{display:flex;flex-direction:column;align-items:center;text-align:center;padding:18px 6px}
+.wz-done .ok{width:92px;height:92px;border-radius:50%;background:#e1f3e7;color:#1f8a4c;font-size:52px;display:flex;align-items:center;justify-content:center;margin-bottom:14px}
+.wz-done h2{font-size:26px;color:#1f2a37}.wz-done p{font-size:16px;color:#5d6d7e;margin-top:6px;line-height:1.5}
+.wz-prev{width:100%;background:#fff;border-radius:14px;padding:12px 14px;margin-top:18px;text-align:right;font-size:14.5px;line-height:1.55;box-shadow:0 1px 2px rgba(0,0,0,.07)}
+.wz-wa{width:100%;height:62px;margin-top:22px;border-radius:16px;background:#25a244!important;color:#fff!important;font-size:21px;font-weight:700}
+.wz-grp{margin-top:10px;font-size:15px;color:#5d6d7e}
+.wz-fin{background:#eef1f4}

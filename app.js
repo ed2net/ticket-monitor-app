@@ -1,7 +1,7 @@
 /* Ticket Monitor mobile (PWA) — the same Supabase database as the desktop program Ticket Monitor 10.x.
    No libraries: REST + auth over fetch, live updates and "who is online" over one WebSocket (Phoenix protocol). */
 'use strict';
-const APP_VERSION = 'mobile 1.73';
+const APP_VERSION = 'mobile 1.74';
 const CFG = window.TM_CONFIG || {};
 const TOPIC = 'realtime:ticketmonitor';
 
@@ -532,8 +532,8 @@ function fiberParse(text) {
   }
   return null;
 }
-function fiberForm() {
-  const ta = inputOf('solution'); if (!ta) return;
+function fiberForm(textIn, done) {          // 1.74: (text, callback) — from the closing screens
+  const ta = done ? {value: textIn || ''} : inputOf('solution'); if (!ta) return;
   const FIBER = fiberLists();
   const d = fiberParse(ta.value) || {reason: FIBER.reason[0] || ''};
   const sel = (k, opts) => `<select data-k="${k}"><option value=""></option>${(d[k] && !opts.includes(d[k]) ? [d[k], ...opts] : opts).map(o => `<option${o === d[k] ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
@@ -558,6 +558,7 @@ function fiberForm() {
     if (!t) return;
     const lines = ta.value ? ta.value.split('\n') : [];
     ta.value = fiberParse(ta.value) ? lines.map(l => fiberParse(l) ? t : l).join('\n') : (ta.value.trim() ? ta.value.replace(/\s+$/, '') + '\n' + t : t);
+    if (done) return done(ta.value);
     onEdit('solution');
     faultChanged();
     toast('נכנס לפתרון — לחץ "שמור" לשמירת הטיקט');
@@ -1224,7 +1225,7 @@ function renderCard() {
     <div class="form">
       <div class="box first">${COLS.map(fieldHtml).join('')}</div>   <!-- all the fields, same order as the table / desktop card (+ מקום התקלה) -->
       ${datalists()}
-      ${isTech() && !isNew && !S.readonly && stClass(rec) !== 'finish' ? '<button class="btn closet" id="closet">✓ סגור תקלה</button>' : ''}
+      ${!isNew && !S.readonly && !c.deleted && stClass(rec) !== 'finish' ? '<button class="btn closet" id="closet">✓ סגור תקלה</button>' : ''}
     </div>
     <div class="bottom"><button class="btn goback" id="back2" aria-label="חזרה">→ חזרה</button><button class="btn wa" id="wa">WhatsApp</button><button class="btn save" id="save" ${S.readonly ? 'disabled' : ''}>שמור</button></div></div>`;
   $('#back').onclick = closeCard;
@@ -1312,7 +1313,7 @@ function onEdit(col) {
 // ───────────── 1.66 / 11.45: the technician closes a fault in 3 steps — on the spot (live GPS only) ─────────────
 const WZ_ADDR = [['city', 'עיר'], ['street', 'רחוב'], ['house', 'בית'], ['entrance', 'כניסה'], ['site', 'מתחם'], ['cabinet', 'ארונית']];
 const WZ_FAR = 300;                       // m — farther from the saved cabinet → a warning (not a stop)
-const WZ_STEPS = ['מיקום', 'מה עשית', 'סגירה'];
+const WZ_STEPS = ['טיקט וכתובת', 'עבודה', 'סגירה'];   // 1.74
 const WZ_STATUS = ['FINISH', 'המשך טיפול'];
 function distM(a, b) {                   // metres between two [lat, lng]
   if (!a || !b) return null;
@@ -1322,17 +1323,17 @@ function distM(a, b) {                   // metres between two [lat, lng]
 }
 const mText = m => m == null ? '' : m >= 1000 ? (m / 1000).toFixed(1) + ' ק״מ' : m + ' מ׳';
 function wzCode(W) {                      // קוד תקלה — as the table does it: by the fault (and the cable of a קרע סיב)
-  const fault = norm(W.before.fault), byCable = fiberCode(fault, W.sol);
+  const fault = norm(W.v.fault), byCable = fiberCode(fault, W.v.solution);
   if (byCable) return byCable;
-  const opts = faultCodes(fault), cur = norm(W.code);
+  const opts = faultCodes(fault), cur = norm(W.v.infrastructure);
   return cur || opts[0] || '';
 }
 function wzSavedCab(W) {                  // [lat, lng] of the cabinet saved for everybody (by the address in step 1)
-  const key = resolveCab(W.addr.site, W.addr.cabinet), r = key && S.cabs ? S.cabs.get(key) : null;
+  const key = resolveCab(W.v.site, W.v.cabinet), r = key && S.cabs ? S.cabs.get(key) : null;
   return r ? parseGeo(r.geo) : null;
 }
 function wzFixes(W) {                     // the address fields the technician corrected: [[label, was, now]]
-  return WZ_ADDR.filter(([c]) => norm(W.addr[c]) !== norm(W.before[c])).map(([c, l]) => [l, norm(W.before[c]), norm(W.addr[c])]);
+  return WZ_ADDR.filter(([c]) => norm(W.v[c]) !== norm(W.before[c])).map(([c, l]) => [l, norm(W.before[c]), norm(W.v[c])]);
 }
 // 1.67: the closing message of the technician — a fixed template (as Alex sends it), not the admin's V fields;
 // no קוד תקלה (HP 30…) — not for everybody; a corrected address field shows what it was
@@ -1340,7 +1341,7 @@ const WZ_MSG = [['site', 'מתחם'], ['city', 'עיר'], ['street', 'רחוב']
   ['work_type', 'סוג העבודה'], ['fault', 'זיהוי תקלה'], ['bezeq_order', "מס' הזמנה בזק"], ['close_type', 'סוג סגירת התקלה'], ['solution', 'פתרון']];
 const WZ_MSG_OPT = new Set(['entrance']);          // only when filled
 function wzMessage(W, v) {
-  const lines = [], fix = new Set(WZ_ADDR.map(([k]) => k).filter(k => norm(W.addr[k]) !== norm(W.before[k])));
+  const lines = [], fix = new Set(WZ_ADDR.map(([k]) => k).filter(k => norm(W.v[k]) !== norm(W.before[k])));
   const ltr = x => x && !/[\u0590-\u05ff]/.test(x) ? '\u2066' + x + '\u2069' : x;
   if (norm(v.fdt)) lines.push(`*מס' טיקט: ${norm(v.fdt)}*`, '\u200f━━━━━━━━━━━━');
   for (const [c, l] of WZ_MSG) {
@@ -1353,7 +1354,7 @@ function wzMessage(W, v) {
     if (!parts.length && WZ_MSG_OPT.has(c)) continue;
     lines.push(parts.length ? `*${l}:* ${ltr(parts[0])}` : `*${l}:*`, ...parts.slice(1).map(x => '\u200f' + x));
   }
-  if (W.st !== 'FINISH') lines.push(`*סטטוס:* ${W.st}`);
+  if (norm(W.v.status) !== 'FINISH') lines.push(`*סטטוס:* ${norm(W.v.status)}`);
   return lines.join('\n');
 }
 async function wzOldPhotos(W) {          // the photos the ticket had before the closing — they go to the group too
@@ -1363,98 +1364,161 @@ async function wzOldPhotos(W) {          // the photos the ticket had before the
   }
   return out;
 }
-function wzOk(W, step) {
-  if (step === 1) return !!(W.cab && norm(W.addr.cabinet));
-  if (step === 2) return !!(norm(W.sol) && W.fault && (!W.photoReq || W.files.length + W.had > 0));
-  const fin = W.st === 'FINISH';
-  return !!(W.st && (!fin || (norm(W.ct) && norm(wzCode(W)) && parseDate(W.cd))));
+// 1.74 (Edi): the closing for everybody — 3 screens by the parts of the card (טיקט + כתובת → עבודה → סגירה), then
+// «התקלה נסגרה» with «שלח סגירה ב-WhatsApp». A technician changes only what he could (TECH_EDIT; the address — marked
+// «תוקן»), and he still must give the GPS of the cabinet, of the fault and a photo. The full card stays for viewing.
+const WZ_PARTS = [
+  [['🎫', 'טיקט', ['fdt', 'entry_date', 'sent_by', 'sent_group']], ['📍', 'כתובת', ['site', 'city', 'street', 'house', 'entrance', 'cabinet']]],
+  [['🔧', 'עבודה', ['work_type', 'fault', 'contractor', 'escalation_date', 'bezeq_order', 'fault_place']]],
+  [['✅', 'סגירה', ['close_type', 'status', 'infrastructure', 'inspector', 'close_date', 'solution', 'notes']]]];
+const WZ_PAIR = new Set(['city', 'street', 'house', 'entrance', 'close_type', 'status', 'infrastructure', 'inspector']);   // two in a row (short values)
+const WZ_FIN_REQ = ['close_type', 'infrastructure', 'close_date', 'solution'];
+const wzAddrKey = new Set(WZ_ADDR.map(([k]) => k));
+function wzEditable(W, c) {
+  if (MISSING.has(c) || S.readonly) return false;
+  return W.tech ? (wzAddrKey.has(c) || TECH_EDIT.has(c)) : canEdit(c);
 }
-async function closeByTech() {            // 1.44 → 1.66: the 3-step closing instead of one button
+function wzReq(W, c) {                     // is this field missing (red)
+  const fin = norm(W.v.status) === 'FINISH';
+  if (c === 'status') return !norm(W.v.status);
+  if (c === 'cabinet') return W.tech && !norm(W.v.cabinet);
+  if (c === 'fdt') return !norm(W.v.fdt);
+  if (!fin || !WZ_FIN_REQ.includes(c)) return false;
+  if (c === 'infrastructure') return !norm(wzCode(W));
+  if (c === 'close_date') return !parseDate(W.v.close_date);
+  return !norm(W.v[c]);
+}
+function wzOk(W, step) {
+  const fields = WZ_PARTS[step - 1].flatMap(p => p[2]);
+  if (fields.some(c => wzReq(W, c))) return false;
+  if (W.tech && step === 1) return !!W.cab;
+  if (W.tech && step === 2) return !!(W.fault && (!W.photoReq || W.files.length + W.had > 0));
+  return true;
+}
+async function closeByTech() {            // 1.44 → 1.66 → 1.74: the closing in 3 screens (everybody)
   const c = S.card; if (!c || c.id == null || S.readonly) return;
   const v = values();
   let had = 0, hadRows = [];
   if (S.photosOk === true) { try { hadRows = await S.cloud.photos(c.id); had = hadRows.length; } catch {} }
-  const W = {id: c.id, step: 1, before: v, addr: Object.fromEntries(WZ_ADDR.map(([k]) => [k, v[k] || ''])), cab: null, fault: null,
-    sol: v.solution || '', files: [], geos: [], had, photoReq: S.photosOk === true, hadRows, ct: v.close_type || '', st: 'FINISH',
-    code: v.infrastructure || '', cd: nowText(), notes: v.notes || '', busy: false};
+  const tech = isTech();
+  const W = {id: c.id, step: 1, before: Object.assign({}, v), v: Object.assign({}, v), tech, cab: null, fault: null, files: [], geos: [],
+    had, hadRows, photoReq: tech && S.photosOk === true, busy: false, done: false};
+  if (stClass({status: v.status, close_date: ''}) !== 'finish' && (!tech || WZ_STATUS.includes('FINISH'))) W.v.status = 'FINISH';
+  if (!parseDate(W.v.close_date)) W.v.close_date = nowText();
+  W.v.infrastructure = wzCode(W);
   S.wiz = W;
+  document.body.classList.add('wizon');
   wzRender();
 }
-function wzClose() { const el = $('#wiz'); if (el) el.remove(); S.wiz = null; }
+function wzClose() { const el = $('#wiz'); if (el) el.remove(); S.wiz = null; document.body.classList.remove('wizon'); }
+function wzField(W, c) {
+  const ed = wzEditable(W, c), val = W.v[c] ?? '', req = wzReq(W, c);
+  const ch = W.tech && wzAddrKey.has(c) && norm(val) !== norm(W.before[c]);
+  const ltr = DATE_COLS.has(c) || ['fdt', 'house', 'cabinet', 'site', 'close_type', 'status', 'infrastructure'].includes(c) && !/[֐-׿]/.test(val) ? ' ltr' : '';
+  const ro = ed ? '' : ' readonly';
+  let input;
+  if (c === 'status' && ed) {
+    const opts = W.tech ? WZ_STATUS : statusValues();
+    input = `<select data-w="${c}">${(opts.includes(val) || !val ? opts : [val, ...opts]).map(x => `<option${x === val ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>`;
+  } else if (c === 'close_type' && ed && lookupValues('close_type').length) {
+    const opts = lookupValues('close_type');
+    input = `<select data-w="${c}"><option value="">— בחר —</option>${(val && !opts.includes(val) ? [val, ...opts] : opts).map(x => `<option${x === val ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>`;
+  } else if (MULTI.has(c)) {
+    input = `<textarea data-w="${c}" class="wz-ta"${ro} placeholder="${ed ? 'לחץ לכתיבה…' : ''}">${esc(val)}</textarea>`;
+  } else {
+    const list = ed && (LOOKUP[c] || c === 'infrastructure') ? ` list="dl-${c}"` : '';
+    const v2 = c === 'infrastructure' ? wzCode(W) : val;
+    const ph = c === 'fault_place' ? 'תיאור קצר (לא חובה) — ריתוך בארון 104…' : DATE_COLS.has(c) ? (DATE_ONLY.has(c) ? 'dd/mm/yyyy' : 'dd/mm/yyyy HH:MM') : '';
+    input = `<input data-w="${c}" class="${ltr.trim()}" value="${esc(v2)}"${list}${ro} autocomplete="off"${DATE_COLS.has(c) ? ' inputmode="numeric"' : ''} placeholder="${esc(ph)}">`;
+  }
+  const btn = (id, html, cls = '') => `<button class="wz-ib ${cls}" type="button" data-b="${id}">${html}</button>`;
+  const extra = c === 'site' ? btn('folder', '📁') : c === 'cabinet' ? btn('waze', 'Waze', 'waze') : c === 'contractor' || c === 'inspector' ? btn('call-' + c, '📞')
+    : c === 'close_date' && ed ? btn('now', 'עכשיו', 'txt') : c === 'fault_place' && W.fault ? '' : '';
+  const was = ch ? `<div class="wz-was">תוקן · היה: <s>${esc(W.before[c] || '—')}</s></div>` : '';
+  return `<div class="wz-f${req ? ' req' : ''}${ch ? ' chg' : ''}${ed ? '' : ' ro'}${WZ_PAIR.has(c) ? ' half' : ''}" data-f="${c}"><label>${esc(c === 'fault_place' ? 'מקום התקלה' : LABEL[c])}${req || (c === 'cabinet' && W.tech) || (WZ_FIN_REQ.includes(c) && norm(W.v.status) === 'FINISH') || c === 'status' ? ' <i class="st">*</i>' : ''}${c === 'infrastructure' && ed ? ' <span class="wz-auto">אוטומטי</span>' : ''}</label>
+    <div class="wz-row">${input}${extra}</div>${was}${c === 'solution' && ed ? '<button class="wz-chip" type="button" data-b="fiber">✂ קרע סיב…</button>' : ''}</div>`;
+}
+function wzGps(kind, g, title, help) {
+  return `<div class="wz-gps${g ? ' ok' : ''}"><div><b>${g ? '✓ נשמר' : 'עוד לא נשמר'}</b><small>${g
+    ? `${g.src === 'photo' ? '📷 מהתמונה · ' : ''}<bdi dir="ltr">${esc(g.geo)}</bdi>${g.acc ? ` · ±${g.acc} מ׳` : ''} · ${esc(g.at.slice(11))}${g.dist != null ? ' · ' + mText(g.dist) + ' מהארונית' : ''}`
+    : esc(help)}</small></div><button class="btn b" data-gps="${kind}" type="button">${g ? '📍 שוב' : '📍 ' + esc(title)}</button></div>`;
+}
 function wzRender() {
   const W = S.wiz; if (!W) return;
   let el = $('#wiz');
   if (!el) { el = document.createElement('div'); el.id = 'wiz'; document.body.appendChild(el); }
   const r = W.before, st = W.step;
-  const steps = `<div class="wz-steps">${WZ_STEPS.map((t, i) => `<div class="${i + 1 < st ? 'done' : i + 1 === st ? 'on' : ''}"><i></i>${i + 1 < st ? '✓ ' : ''}${i + 1}. ${t}</div>`).join('')}</div>`;
-  const gpsBox = (kind, g, title, help) => `<div class="wz-gps${g ? ' ok' : ''}"><div><b>${g ? '✓ נשמר' : 'עוד לא נשמר'}</b><small>${g
-      ? `${g.src === 'photo' ? '📷 מהתמונה · ' : ''}<bdi dir="ltr">${esc(g.geo)}</bdi>${g.acc ? ` · ±${g.acc} מ׳` : ''} · ${esc(g.at.slice(11))}${g.dist != null ? ' · ' + mText(g.dist) + ' מהארונית' : ''}`
-      : esc(help)}</small></div><button class="btn b" data-gps="${kind}" type="button">${g ? '📍 שוב' : '📍 ' + esc(title)}</button></div>`;
+  const steps = `<div class="wz-steps">${WZ_STEPS.map((t, i) => { const n = i + 1, d = W.done || n < st;
+    return `<div class="${d ? 'done' : n === st ? 'on' : ''}"><i></i>${d ? '✓ ' : ''}${n}. ${t}</div>`; }).join('')}</div>`;
+  const top = `<div class="wz-top"><h1><span>סגירת תקלה · ${esc(r.fdt)}</span><button class="wz-x" id="wzx" type="button">✕</button></h1>
+      <div class="wz-sub">${esc([W.v.city, [W.v.street, W.v.house].filter(Boolean).join(' ')].filter(Boolean).join(', '))}${W.v.contractor ? ' · ' + esc(W.v.contractor) : ''}</div>${steps}</div>`;
+  if (W.done) {                            // «התקלה נסגרה» + WhatsApp
+    const fin = norm(W.v.status) === 'FINISH';
+    el.innerHTML = `${top}<div class="wz-body"><div class="wz-done"><div class="ok">✓</div><h2>${fin ? 'התקלה נסגרה' : 'נשמר'}</h2>
+      <p>${fin ? `הטיקט נשמר בסטטוס FINISH<br><bdi dir="ltr">${esc(W.v.close_date)}</bdi>` : 'סטטוס: ' + esc(W.v.status)}</p>
+      <button class="btn wz-wa" id="wzwa" type="button">✆ שלח סגירה ב-WhatsApp</button>
+      ${W.group ? `<div class="wz-grp">לקבוצה: ${esc(W.group)}</div>` : ''}
+      <div class="wz-prev">${esc(W.msg).replace(/\*/g, '').replace(/\n/g, '<br>')}${W.nFiles ? `<br>📷 ${W.nFiles} תמונות` : ''}</div></div></div>
+      <div class="wz-bar"><button class="btn wz-fin" id="wzend" type="button">סיום</button></div>`;
+    $('#wzx').onclick = $('#wzend').onclick = () => { wzClose(); renderList(); };
+    $('#wzwa').onclick = () => whatsapp(W.msg, fin ? 'נסגר ✓ — שלח לקבוצה' : 'נשמר — שלח לקבוצה', W.v.sent_group, W.id,
+      {files: W.waFiles || [], kept: true, note: W.tech ? 'הודעת סגירה של טכנאי — בלי קוד תקלה. התמונות מצורפות.' : undefined});
+    return;
+  }
   let body = '';
-  if (st === 1) {
+  for (const [ic, title, cols] of WZ_PARTS[st - 1]) {
+    body += `<div class="wz-card"><h3>${ic} ${title}</h3><div class="wz-grid">${cols.map(c => wzField(W, c)).join('')}</div></div>`;
+  }
+  if (st === 1 && W.tech) {
     const saved = wzSavedCab(W);
-    body = `<div class="wz-card"><h3>📍 בדוק את הכתובת — תקן אם צריך</h3>
-      <div class="wz-grid">${WZ_ADDR.map(([c, l]) => {
-        const ch = norm(W.addr[c]) !== norm(r[c]), req = c === 'cabinet' && !norm(W.addr[c]);
-        return `<div class="wz-f${ch ? ' chg' : req ? ' req' : ''}"><label>${l}${c === 'cabinet' ? ' *' : ''}</label><input data-a="${c}" value="${esc(W.addr[c])}" autocomplete="off"${['house', 'entrance'].includes(c) ? ' inputmode="text"' : ''}>
-          ${ch ? `<div class="wz-was">תוקן · היה: <s>${esc(r[c] || '—')}</s></div>` : ''}</div>`; }).join('')}</div></div>
-      <div class="wz-card${W.cab ? '' : ' need'}"><h3>📌 מיקום הארונית (GPS) *</h3>
-      ${gpsBox('cab', W.cab, 'אני ליד הארונית', 'עמוד ליד הארונית ולחץ — המיקום נלקח מה-GPS של הטלפון עכשיו')}
+    body += `<div class="wz-card${W.cab ? '' : ' need'}"><h3>📌 מיקום הארונית (GPS) *</h3>
+      ${wzGps('cab', W.cab, 'אני ליד הארונית', 'עמוד ליד הארונית ולחץ — המיקום נלקח מה-GPS של הטלפון עכשיו')}
       ${W.cab && W.cab.dist != null && W.cab.dist > WZ_FAR ? `<div class="wz-warn">⚠ אתה ${mText(W.cab.dist)} מהמיקום השמור של הארונית. בדוק שאתה ליד הארונית הנכונה.</div>` : ''}
-      ${!saved && W.cab ? '<div class="wz-note">אין עדיין מיקום שמור לארונית — המיקום הזה יישמר לכולם.</div>' : ''}
-      ${W.cab ? '' : '<div class="wz-hint">חובה: מיקום הארונית</div>'}</div>`;
-  } else if (st === 2) {
+      ${!saved && W.cab ? '<div class="wz-note">אין עדיין מיקום שמור לארונית — המיקום הזה יישמר לכולם.</div>' : ''}</div>`;
+  }
+  if (st === 2) {
     const n = W.files.length + W.had;
-    body = `<div class="wz-card"><h3>📄 תיאור התקלה <span class="wz-small">(לקריאה בלבד)</span></h3>
-      <div class="wz-ro">${[['work_type', 'סוג העבודה'], ['fault', 'זיהוי תקלה'], ['fault_place', 'מקום התקלה'], ['notes', 'הערות']].filter(([c]) => norm(r[c]))
-        .map(([c, l]) => `<div><span class="k">${l}:</span> ${esc(r[c])}</div>`).join('') || '<div class="k">אין תיאור</div>'}</div></div>
-      <div class="wz-card${norm(W.sol) ? '' : ' need'}"><h3>🛠 מה עשית לתיקון התקלה *</h3>
-      <textarea id="wzsol" class="wz-big" placeholder="כתוב מה עשית… (למשל: הוחלף מחבר בארונית ${esc(W.addr.cabinet || '')}, נבדק אות)">${esc(W.sol)}</textarea></div>
-      ${W.photoReq || W.files.length ? `<div class="wz-card${n ? '' : ' need'}"><h3>📷 תמונות${W.photoReq ? ' * <span class="wz-small">(לפחות אחת)</span>' : ''}</h3>
+    body += `<div class="wz-card${W.photoReq && !n ? ' need' : ''}"><h3>📷 תמונות${W.photoReq ? ' * <span class="wz-small">(לפחות אחת)</span>' : ''}</h3>
       <div class="wz-photos">${W.files.map((f, i) => `<span class="wz-ph"><img src="${URL.createObjectURL(f)}" alt=""><button data-x="${i}" type="button">✕</button></span>`).join('')}
-        <label class="wz-ph add">＋<input type="file" id="wzadd" accept="image/*" multiple hidden></label></div>
-      ${W.had ? `<div class="wz-note">כבר שמורות בטיקט: ${W.had}</div>` : ''}</div>` : ''}
-      <div class="wz-card${W.fault ? '' : ' need'}"><h3>📍 איפה בדיוק הייתה התקלה (GPS) *</h3>
-      ${gpsBox('fault', W.fault, 'אני במקום התקלה', 'עמוד במקום התקלה ולחץ — המיקום נלקח מה-GPS של הטלפון עכשיו')}
-      ${W.fault ? '' : '<div class="wz-hint">חובה: מקום התקלה</div>'}</div>`;
-  } else {
-    const fin = W.st === 'FINISH', code = wzCode(W), cts = lookupValues('close_type');
-    body = `<div class="wz-card"><h3>✅ פרטי הסגירה</h3>
-      <div class="wz-f${W.st ? '' : ' req'}"><label>סטטוס *</label><select data-w="st">${WZ_STATUS.map(x => `<option${x === W.st ? ' selected' : ''}>${x}</option>`).join('')}</select></div>
-      <div class="wz-f${!fin || norm(W.ct) ? '' : ' req'}"><label>סוג סגירת התקלה${fin ? ' *' : ''}</label>${cts.length ? `<select data-w="ct"><option value="">— בחר —</option>${cts.map(x => `<option${x === W.ct ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>`
-        : `<input data-w="ct" value="${esc(W.ct)}" autocomplete="off">`}</div>
-      <div class="wz-f${!fin || code ? '' : ' req'}"><label>קוד תקלה${fin ? ' *' : ''} <span class="wz-auto">אוטומטי, כמו בטבלה</span></label><input data-w="code" value="${esc(code)}" list="dl-infrastructure" autocomplete="off"></div>
-      ${fin ? `<div class="wz-f${parseDate(W.cd) ? '' : ' req'}"><label>תאריך סגירה *</label><div class="wz-row"><input data-w="cd" value="${esc(W.cd)}" inputmode="numeric" class="ltr"><button class="btn" type="button" id="wznow">עכשיו</button></div></div>` : ''}
-      <div class="wz-f"><label>הערות <span class="wz-small">(לא חובה)</span></label><textarea data-w="notes" rows="3">${esc(W.notes)}</textarea></div></div>
-      <div class="wz-card wz-sum"><h3>📋 סיכום</h3>
-      <div>${wzFixes(W).length ? '✎ תיקונים: ' + wzFixes(W).map(([l, a, b]) => `${esc(l)} <s>${esc(a || '—')}</s> → <b>${esc(b || '—')}</b>`).join(' · ') : 'הכתובת לא שונתה'}</div>
-      <div>📌 ארונית ±${W.cab.acc} מ׳ ${esc(W.cab.at.slice(11))} · 📍 תקלה ±${W.fault.acc} מ׳${W.fault.dist != null ? ' · ' + mText(W.fault.dist) + ' מהארונית' : ''}</div>
-      <div>📷 ${W.files.length + W.had} תמונות</div></div>`;
+        <label class="wz-ph add">＋<small>הוסף</small><input type="file" id="wzadd" accept="image/*" multiple hidden></label></div>
+      ${W.had ? `<div class="wz-note">כבר שמורות בטיקט: ${W.had}</div>` : ''}<div class="wz-note">📍 המיקום של התמונה ממלא את מקום התקלה</div></div>`;
+    if (W.tech || W.fault) body += `<div class="wz-card${W.tech && !W.fault ? ' need' : ''}"><h3>📍 איפה בדיוק הייתה התקלה (GPS)${W.tech ? ' *' : ''}</h3>
+      ${wzGps('fault', W.fault, 'אני במקום התקלה', 'עמוד במקום התקלה ולחץ — המיקום נלקח מה-GPS של הטלפון עכשיו')}</div>`;
   }
   const ok = wzOk(W, st), last = st === 3;
-  el.innerHTML = `<div class="wz-top"><h1><span>סגירת תקלה · ${esc(r.fdt)}</span><button class="wz-x" id="wzx" type="button">✕</button></h1>
-      <div class="wz-sub">${esc([r.city, [r.street, r.house].filter(Boolean).join(' ')].filter(Boolean).join(', '))}${r.contractor ? ' · ' + esc(r.contractor) : ''}</div>${steps}</div>
-    <div class="wz-body" id="wzbody">${body}</div>
-    <div class="wz-bar"><button class="btn" id="wzback" type="button">${st === 1 ? 'ביטול' : '→ חזרה'}</button>
-      <button class="btn wz-next${ok && !W.busy ? '' : ' dis'}" id="wznext" type="button">${W.busy ? 'שולח…' : last ? (W.st === 'FINISH' ? '✓ סגור ושלח ב-WhatsApp' : '✓ שמור ושלח ב-WhatsApp') : 'אישור והמשך ←'}</button></div>`;
+  el.innerHTML = `${top}<div class="wz-body" id="wzbody">${body}</div>
+    <div class="wz-bar"><button class="btn wz-back" id="wzback" type="button">→ חזרה</button>
+      <button class="btn ${last ? 'wz-close' : 'wz-next'}${ok && !W.busy ? '' : ' dis'}" id="wznext" type="button">${W.busy ? 'שומר…' : last ? '✓ סגירה' : 'הבא ←'}</button></div>`;
   wzHook();
 }
 function wzHook() {
   const W = S.wiz, el = $('#wiz');
-  const soft = () => {                    // refresh the colours / the button without losing the field being typed in
-    const next = $('#wznext'); if (next) next.classList.toggle('dis', !wzOk(W, W.step) || W.busy);
-  };
-  el.querySelectorAll('[data-a]').forEach(i => i.oninput = () => { W.addr[i.dataset.a] = i.value; const f = i.closest('.wz-f');
-    const ch = norm(i.value) !== norm(W.before[i.dataset.a]); f.classList.toggle('chg', ch);
-    let w = f.querySelector('.wz-was'); if (ch && !w) { w = document.createElement('div'); w.className = 'wz-was'; f.appendChild(w); }
-    if (w) { if (ch) w.innerHTML = `תוקן · היה: <s>${esc(W.before[i.dataset.a] || '—')}</s>`; else w.remove(); }
-    if (i.dataset.a === 'cabinet') f.classList.toggle('req', !norm(i.value) && !ch);
-    if (W.cab && ['site', 'cabinet'].includes(i.dataset.a)) { const s = wzSavedCab(W); W.cab.dist = s ? distM(parseGeo(W.cab.geo), s) : null; }
-    soft(); });
-  const sol = $('#wzsol'); if (sol) sol.oninput = () => { W.sol = sol.value; sol.closest('.wz-card').classList.toggle('need', !norm(sol.value)); soft(); };
-  el.querySelectorAll('[data-w]').forEach(i => { const ev = i.tagName === 'SELECT' ? 'onchange' : 'oninput';
-    i[ev] = () => { W[i.dataset.w] = i.value; if (i.tagName === 'SELECT') wzRender(); else { i.closest('.wz-f').classList.toggle('req', false); soft(); } }; });
-  const now = $('#wznow'); if (now) now.onclick = () => { W.cd = nowText(); wzRender(); };
+  const soft = () => { const next = $('#wznext'); if (next) next.classList.toggle('dis', !wzOk(W, W.step) || W.busy); };
+  el.querySelectorAll('[data-w]').forEach(i => {
+    const c = i.dataset.w, ev = i.tagName === 'SELECT' ? 'onchange' : 'oninput';
+    i[ev] = () => {
+      W.v[c] = i.value;
+      if (c === 'fault' || c === 'solution') { if (c === 'fault') W.v.infrastructure = ''; W.v.infrastructure = wzCode(W); }
+      if (W.tech && ['site', 'cabinet'].includes(c) && W.cab) { const sv = wzSavedCab(W); W.cab.dist = sv ? distM(parseGeo(W.cab.geo), sv) : null; }
+      if (i.tagName === 'SELECT') return wzRender();
+      const f = i.closest('.wz-f'), ch = W.tech && wzAddrKey.has(c) && norm(i.value) !== norm(W.before[c]);
+      f.classList.toggle('req', wzReq(W, c)); f.classList.toggle('chg', ch);
+      let w = f.querySelector('.wz-was');
+      if (ch && !w) { w = document.createElement('div'); w.className = 'wz-was'; f.appendChild(w); }
+      if (w) { if (ch) w.innerHTML = `תוקן · היה: <s>${esc(W.before[c] || '—')}</s>`; else w.remove(); }
+      const code = el.querySelector('[data-w="infrastructure"]'); if (code && c !== 'infrastructure') code.value = wzCode(W);
+      soft();
+    };
+  });
+  el.querySelectorAll('[data-b]').forEach(b => b.onclick = e => {
+    e.preventDefault();
+    const k = b.dataset.b;
+    if (k === 'now') { W.v.close_date = nowText(); return wzRender(); }
+    if (k === 'folder') { if (inputOf('site')) inputOf('site').value = W.v.site; if (inputOf('city')) inputOf('city').value = W.v.city; return openSiteFolder(); }
+    if (k === 'waze') { const url = wazeUrl(W.v); return url ? window.open(url, '_blank') : toast('אין כתובת: מלא «רחוב»'); }
+    if (k.startsWith('call-')) { const c = k.slice(5); return contactSheet(norm(W.v[c]), LABEL[c]); }
+    if (k === 'fiber') return fiberForm(W.v.solution, t => { W.v.solution = t; W.v.infrastructure = wzCode(W); wzRender(); });
+  });
   el.querySelectorAll('[data-gps]').forEach(b => b.onclick = async () => {
     b.disabled = true; b.textContent = 'מאתר…';
     try {
@@ -1464,7 +1528,7 @@ function wzHook() {
       if (far) { wzRender(); return info(kind === 'cab' ? 'מיקום הארונית' : 'מקום התקלה', farText(far)); }
       W[kind] = {geo: geoText(p), acc: g[2], at, dist: cabP ? distM(p, cabP) : null};
       if (g[2] > 100) toast(`הדיוק נמוך (±${g[2]} מ׳) — אם אפשר, צא החוצה ונסה שוב`, 5000);
-    } catch (e) { info('מיקום', e.message + '\n\nהמיקום נלקח רק מה-GPS של הטלפון — בלי זה אי אפשר לסגור את התקלה.'); }
+    } catch (e) { info('מיקום', e.message + (W.tech ? '\n\nהמיקום נלקח רק מה-GPS של הטלפון — בלי זה אי אפשר לסגור את התקלה.' : '')); }
     wzRender();
   });
   const add = $('#wzadd'); if (add) add.onchange = async e => {
@@ -1482,8 +1546,9 @@ function wzHook() {
     wzRender();
   };
   el.querySelectorAll('[data-x]').forEach(b => b.onclick = () => { W.files.splice(+b.dataset.x, 1); W.geos.splice(+b.dataset.x, 1); wzRender(); });
-  $('#wzx').onclick = async () => { if (await ask('סגירת תקלה', 'לצאת? מה שמילאת כאן לא יישמר.', 'צא', 'המשך למלא')) wzClose(); };
-  $('#wzback').onclick = async () => { if (W.step === 1) { if (await ask('סגירת תקלה', 'לצאת? מה שמילאת כאן לא יישמר.', 'צא', 'המשך למלא')) wzClose(); } else { W.step--; wzRender(); } };
+  const leave = async () => { if (await ask('סגירת תקלה', 'לצאת? מה שמילאת כאן לא יישמר.', 'צא', 'המשך למלא')) wzClose(); };
+  $('#wzx').onclick = leave;
+  $('#wzback').onclick = () => { if (W.step === 1) return leave(); $('#toast').classList.add('hidden'); W.step--; wzRender(); };
   $('#wznext').onclick = async () => {
     if (W.busy) return;
     if (!wzOk(W, W.step)) {                // what is missing — the red ones
@@ -1491,30 +1556,38 @@ function wzHook() {
       const first = el.querySelector('.need, .req'); if (first) first.scrollIntoView({block: 'center', behavior: 'smooth'});
       return toast('יש למלא את השדות המסומנים באדום', 3000);
     }
+    $('#toast').classList.add('hidden');   // the «fill the red ones» note belongs to the screen that is left
     if (W.step < 3) { W.step++; wzRender(); $('#wzbody').scrollTop = 0; return; }
     await wzSubmit();
   };
 }
 function wzResult(W) {                    // → {after (all the columns), changed, check (close_check JSON), cab (to save) }
-  const c = S.card, after = values(), fin = W.st === 'FINISH';
-  for (const [k] of WZ_ADDR) after[k] = norm(W.addr[k]);
-  Object.assign(after, {solution: norm(W.sol), status: W.st, close_type: norm(W.ct), infrastructure: norm(wzCode(W)),
-    close_date: fin ? norm(W.cd) : (c.before.close_date || ''), notes: norm(W.notes), fault_geo: W.fault.geo});
-  const check = {by: myName(), at: nowText(), status: W.st, cab: W.cab, fault: W.fault, fixes: wzFixes(W), photos: W.files.length + W.had};
-  if (!MISSING.has('close_check')) after.close_check = JSON.stringify(check);
+  const c = S.card, after = Object.assign({}, c.before, W.v), fin = norm(W.v.status) === 'FINISH';
+  for (const k of DB_COLS) after[k] = norm(after[k]);
+  for (const k of DB_COLS) if (!wzEditable(W, k) && !['infrastructure', 'fault_geo', 'close_check'].includes(k)) after[k] = norm(c.before[k]);
+  after.infrastructure = wzEditable(W, 'infrastructure') ? norm(wzCode(W)) : norm(c.before.infrastructure);
+  if (!fin && W.tech) after.close_date = norm(c.before.close_date);
+  if (W.fault) after.fault_geo = W.fault.geo;
+  const check = W.tech ? {by: myName(), at: nowText(), status: after.status, cab: W.cab, fault: W.fault, fixes: wzFixes(W), photos: W.files.length + W.had} : null;
+  if (check && !MISSING.has('close_check')) after.close_check = JSON.stringify(check);
   const changed = DB_COLS.filter(x => !MISSING.has(x) && norm(after[x]) !== norm(c.before[x]));
-  const key = resolveCab(W.addr.site, W.addr.cabinet), site = norm(W.addr.site), cabinet = norm(W.addr.cabinet);
-  const cab = key && site && cabinet && !wzSavedCab(W) && S.cabOk !== false ? {key, site, cabinet, geo: W.cab.geo, link: ''} : null;
+  const key = resolveCab(W.v.site, W.v.cabinet), site = norm(W.v.site), cabinet = norm(W.v.cabinet);
+  const cab = W.cab && key && site && cabinet && !wzSavedCab(W) && S.cabOk !== false ? {key, site, cabinet, geo: W.cab.geo, link: ''} : null;
   return {after, changed, check, cab};
 }
 async function wzSubmit() {
   const W = S.wiz, c = S.card; if (!W || !c) return;
+  if (norm(W.v.fdt) !== norm(c.before.fdt) && isDupFdt(W.v.fdt)) return info('טיקט קיים', "מס' טיקט FDT כבר קיים בטיקט אחר.");
+  const bad = DB_COLS.filter(x => DATE_COLS.has(x) && wzEditable(W, x) && norm(W.v[x]) && !parseDate(W.v[x]));
+  if (bad.length) return info('תאריך שגוי', 'תאריך לא תקין: ' + bad.map(x => LABEL[x] || x).join(', ') + '\nהפורמט: dd/mm/yyyy או dd/mm/yyyy HH:MM');
   W.busy = true; wzRender();
   const {after, changed, cab} = wzResult(W);
-  const msg = wzMessage(W, after), group = after.sent_group, id = c.id, files = W.files.slice(), geos = W.geos.slice();
+  const msg = W.tech ? wzMessage(W, after) : message(after), id = c.id, files = W.files.slice(), geos = W.geos.slice();
   try {
-    const res = await saveChanges(c, after, changed);
-    if (!res) { W.busy = false; return wzRender(); }
+    if (changed.length) {
+      const res = await saveChanges(c, after, changed);
+      if (!res) { W.busy = false; return wzRender(); }
+    }
     c.dirty = false;
     if (cab) { try { const row = await S.cloud.saveCab(cab); S.cabs = S.cabs || new Map(); S.cabs.set(cab.key, row); } catch {} }
     if (files.length) { try { await uploadPhotos(id, files, geos); } catch (e) { toast('התמונות לא נשמרו בטיקט: ' + (e.message || e), 5000); } }
@@ -1527,15 +1600,14 @@ async function wzSubmit() {
       return;
     }
     wzRender();
+    if (e instanceof DupError) return info('טיקט קיים', "מס' טיקט FDT כבר קיים בשרת.");
     if (e && e.deleted) return info('סגירה', 'הטיקט נמחק על ידי משתמש אחר.');
     if (e instanceof AuthError) return sessionEnded();
     return info('השמירה נכשלה', errText(e));
   }
-  wzClose(); closeCard();
-  renderList();
-  const old = await wzOldPhotos(W);
-  whatsapp(msg, W.st === 'FINISH' ? 'נסגר ✓ — שלח לקבוצה' : 'נשמר «המשך טיפול» — שלח לקבוצה', group, id,
-    {files: [...old, ...files], kept: true, note: 'הודעת סגירה של טכנאי — בלי קוד תקלה. התמונות מצורפות.'});
+  W.busy = false; W.done = true; W.msg = msg; W.group = groupTitle(after.sent_group || '') || after.sent_group;
+  W.waFiles = [...await wzOldPhotos(W), ...files]; W.nFiles = W.waFiles.length;
+  wzRender();
 }
 // offline closings — localStorage, sent again on «online» / at the start
 const PENDING_KEY = 'tm_pending_close';
